@@ -39,6 +39,7 @@ PARTY_OFF, PARTY_LEN, PARTY_IDX = 0x18E00, 0x534, 26
 BAG_OFF, BAG_LEN, BAG_IDX = 0x18400, 0x9EC, 25
 TRAINER_OFF = 0x19400
 MONEY_OFF, MONEY_IDX, MONEY_MAX = 0x21100, 52, 9_999_999  # u32
+BADGE_OFF = 0x21104                                        # u8 bit flags, one per Unova gym badge
 BP_OFF, BP_IDX, BP_MAX = 0x21B00, 57, 9_999                # u16 (Battle Subway / PWT points)
 BOXNAMES = [(0x00000, 0x3E0, 0), (0x35F00, 0x290, 89)]
 
@@ -192,6 +193,15 @@ class BB2Save:
     @property
     def sid(self):
         return self._u16(TRAINER_OFF + 0x16)
+
+    # ---------- badges ----------
+    @property
+    def badge_flags(self):
+        return self.raw[self.base + BADGE_OFF]
+
+    @property
+    def badges(self):
+        return bin(self.badge_flags).count("1")
 
     # ---------- currencies ----------
     @property

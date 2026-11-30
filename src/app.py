@@ -49,6 +49,11 @@ STAT_LABELS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"]  # display order
 STAT_DISPLAY_TO_STORE = [0, 1, 2, 4, 5, 3]                # display index -> PK5 stat index
 GENDER_CHOICES = ["Male ♂", "Female ♀", "Genderless"]
 
+# Boundless Black 2 level caps by gym badge count (pokemonboundlessblack2.com level-cap guide).
+# (cap, the battle that raises it). No cap after the Champion.
+LEVEL_CAPS = [(15, "Cheren"), (21, "Roxie"), (28, "Burgh"), (34, "Elesa"), (38, "Clay"),
+              (45, "Skyla"), (53, "Drayden"), (58, "Marlon"), (74, "Iris")]
+
 HP_TYPES = ["Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost", "Steel",
             "Fire", "Water", "Grass", "Electric", "Psychic", "Ice", "Dragon", "Dark"]
 
@@ -322,6 +327,13 @@ class App(tk.Tk):
         ttk.Button(top, text="Save as...", command=self.do_save_as).pack(side="left")
         self.trainer_lbl = ttk.Label(top, text="")
         self.trainer_lbl.pack(side="left", padx=16)
+        cap_row = ttk.Frame(self, padding=(6, 0, 6, 2))
+        cap_row.pack(fill="x")
+        self.v_level_cap = tk.BooleanVar(value=self.cfg.get("level_cap", "1") == "1")
+        ttk.Checkbutton(cap_row, text="Enforce level cap", variable=self.v_level_cap,
+                        command=self.toggle_level_cap).pack(side="left")
+        self.cap_lbl = ttk.Label(cap_row, text="", foreground="#a05000")
+        self.cap_lbl.pack(side="left", padx=10)
         self.v_auto_update = tk.BooleanVar(value=self.cfg.get("auto_update", "1") == "1")
         ttk.Checkbutton(top, text="Check for updates at startup", variable=self.v_auto_update,
                         command=self.toggle_auto_update).pack(side="right")
@@ -379,7 +391,12 @@ class App(tk.Tk):
         self.w_species = row("Species", SearchCombo(f, self.species_entries))
         self.w_nick = row("Nickname", ttk.Entry(f, width=16), 2)
         r += 1
-        self.w_level = row("Level", ttk.Spinbox(f, from_=1, to=100, width=6))
+        lvbox = ttk.Frame(f)
+        self.w_level = ttk.Spinbox(lvbox, from_=1, to=100, width=6)
+        self.w_level.pack(side="left")
+        self.cap_hint = ttk.Label(lvbox, text="", foreground="#a05000")
+        self.cap_hint.pack(side="left", padx=(6, 0))
+        row("Level", lvbox)
         self.w_nature = row("Nature", SearchCombo(f, self.nature_entries, 14), 2)
         r += 1
         self.w_ability = row("Ability", SearchCombo(f, self.ability_entries))
@@ -554,7 +571,55 @@ class App(tk.Tk):
         lv = level_for_exp(p.growth, pk.exp) if p else "?"
         name = "Egg" if pk.is_egg else self.gd.species_name(pk.species)
         star = " ★" if pk.is_shiny else ""
-        return "%-14s Lv%-3s%s" % (name, lv, star)
+        cap = self.level_cap()
+        over = "  ▲ over cap" if cap and isinstance(lv, int) and lv > cap else ""
+        return "%-14s Lv%-3s%s%s" % (name, lv, star, over)
+
+    # ---------------- level cap ----------------
+    def level_cap(self):
+        """Current cap from the save's badges, or None if off / no save."""
+        if not self.save or not self.v_level_cap.get():
+            return None
+        return LEVEL_CAPS[min(self.save.badges, 8)][0]
+
+    def cap_text(self):
+        if not self.save:
+            return ""
+        b = min(self.save.badges, 8)
+        cap, next_boss = LEVEL_CAPS[b]
+        if not self.v_level_cap.get():
+            return "Level cap off"
+        return "Level cap %d  (%d badge%s, until you beat %s)" % (cap, b, "" if b == 1 else "s", next_boss)
+
+    def refresh_cap(self):
+        self.cap_lbl.config(text=self.cap_text())
+        self.cap_hint.config(text=("max %d" % self.level_cap()) if self.level_cap() else "")
+
+    def toggle_level_cap(self):
+        self.cfg["level_cap"] = "1" if self.v_level_cap.get() else "0"
+        save_config(self.cfg)
+        self.refresh_cap()
+        if self.save:
+            keep = self.selected_slot()
+            self.refresh_slots(keep=keep)
+
+    def check_level_cap(self, level, name, parent=None):
+        """Return the level to use (maybe the cap), or None to cancel."""
+        cap = self.level_cap()
+        if cap is None or level <= cap:
+            return level
+        b = min(self.save.badges, 8)
+        after = ("After you beat the Champion there's no cap, so you can untick 'Enforce level cap'."
+                 if b == 8 else "The cap rises to %d after you beat %s." % (LEVEL_CAPS[b + 1][0] if b < 8 else cap,
+                                                                             LEVEL_CAPS[b][1]))
+        ans = messagebox.askyesnocancel(
+            "Level cap",
+            "%s would be level %d, but your level cap is %d (%d badge%s).\n%s\n\n"
+            "Yes – go above the cap anyway\nNo – use level %d instead\nCancel – change nothing"
+            % (name, level, cap, b, "" if b == 1 else "s", after, cap), parent=parent or self)
+        if ans is None:
+            return None
+        return level if ans else cap
 
     # ---------------- file ----------------
     def ask_open(self):
@@ -587,6 +652,7 @@ class App(tk.Tk):
         self.backed_up = False
         self.trainer_lbl.config(text="Trainer: %s   TID %05d   SID %05d   File: %s"
                                 % (s.trainer_name, s.tid, s.sid, os.path.basename(path)))
+        self.refresh_cap()
         self.source["values"] = ["Party"] + ["Box %d: %s" % (b + 1, s.box_name(b)) for b in range(BOX_COUNT)]
         self.source.current(0)
         self.refresh_slots()
@@ -762,7 +828,7 @@ class App(tk.Tk):
         ttk.Label(opts, text="Level if the set has none:").grid(row=1, column=0, sticky="w", pady=(6, 0))
         lvl = ttk.Spinbox(opts, from_=1, to=100, width=6)
         lvl.grid(row=1, column=1, sticky="w", pady=(6, 0))
-        default_lvl = 100
+        default_lvl = self.level_cap() or 100
         if cur and not cur.is_empty:
             p = self.gd.personal_for(cur.species, cur.form)
             if p:
@@ -780,6 +846,14 @@ class App(tk.Tk):
             except ValueError as e:
                 messagebox.showerror("Import set", str(e), parent=dlg)
                 return
+            growth = self.gd.personal_for(pk.species, pk.form).growth
+            got = level_for_exp(growth, pk.exp)
+            use = self.check_level_cap(got, self.gd.species_name(pk.species), parent=dlg)
+            if use is None:
+                return
+            if use != got:
+                pk.exp = exp_for_level(growth, use)
+                notes.append("Level set to your level cap (%d) instead of %d." % (use, got))
             try:
                 self.put_mon(i, pk)
             except ValueError as e:
@@ -1097,6 +1171,13 @@ class App(tk.Tk):
             if p is None:
                 raise ValueError("No species data for #%d" % species)
             level = self._int(self.w_level, 1, 100, "Level")
+            old_level = level_for_exp(gd.personal_for(old_species, pk.form).growth, pk.exp) \
+                if gd.personal_for(old_species, pk.form) else None
+            if level != old_level:  # only ask about the cap when the level is being changed
+                level = self.check_level_cap(level, gd.species_name(species))
+                if level is None:
+                    return
+                self._setw(self.w_level, level)
             if level_for_exp(p.growth, pk.exp) != level or species != old_species:
                 pk.exp = exp_for_level(p.growth, level)
             nick = self.w_nick.get()
