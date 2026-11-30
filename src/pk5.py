@@ -154,6 +154,12 @@ class PK5:
     def set_pp(self, i, v):
         self.d[0x30 + i] = v & 0xFF
 
+    def get_ppup(self, i):
+        return self.d[0x34 + i]
+
+    def set_ppup(self, i, v):
+        self.d[0x34 + i] = max(0, min(3, v))
+
     def get_ev(self, i):
         return self.d[0x18 + i]
 
@@ -210,6 +216,19 @@ class PK5:
         elif ratio == 254 or (ratio != 0 and (self.pid & 0xFF) < ratio):
             g |= 0x02
         self.d[0x40] = g
+
+    def set_gender(self, want, ratio):
+        """want: 0 male, 1 female. Rewrites the PID's low byte so the gender sticks
+        (the game derives gender from it). Genderless/single-gender species can't change."""
+        import random
+        if ratio in (0, 254, 255):
+            return
+        low = self.pid & 0xFF
+        is_female = low < ratio
+        if bool(want) != is_female:
+            low = random.randrange(0, ratio) if want else random.randrange(ratio, 256)
+            self.pid = (self.pid & 0xFFFFFF00) | low
+        self.set_gender_from_ratio(ratio)
 
     @property
     def gender_symbol(self):

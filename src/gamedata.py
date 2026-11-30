@@ -123,6 +123,12 @@ class GameData:
                 return self.personal[idx]
         return p
 
+    def max_pp(self, move, ppups=0):
+        if not move or move >= len(self.move_pp):
+            return 0
+        base = self.move_pp[move]
+        return base + base * ppups // 5
+
     def calc_stats(self, pk, level):
         """Return [HP, Atk, Def, Spe, SpA, SpD] for a Pokemon at a level."""
         p = self.personal_for(pk.species, pk.form)

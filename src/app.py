@@ -42,6 +42,7 @@ from save5 import BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, 
 ID_RE = re.compile(r"\((\d+)\)\s*$")
 STAT_LABELS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"]  # display order
 STAT_DISPLAY_TO_STORE = [0, 1, 2, 4, 5, 3]                # display index -> PK5 stat index
+GENDER_CHOICES = ["Male ♂", "Female ♀", "Genderless"]
 
 
 def labelled(name, i):
@@ -213,18 +214,31 @@ class App(tk.Tk):
         self.w_friend = row("Friendship", ttk.Spinbox(f, from_=0, to=255, width=6))
         self.w_form = row("Form", ttk.Spinbox(f, from_=0, to=31, width=6), 2)
         r += 1
+        self.w_gender = row("Gender", ttk.Combobox(f, state="readonly", width=12,
+                                                   values=GENDER_CHOICES))
         self.v_shiny = tk.BooleanVar()
-        row("", ttk.Checkbutton(f, text="Shiny", variable=self.v_shiny))
+        row("", ttk.Checkbutton(f, text="Shiny", variable=self.v_shiny), 2)
+        r += 1
+        self.gender_hint = ttk.Label(f, text="", foreground="#666")
+        self.gender_hint.grid(row=r, column=1, sticky="w")
         self.info_lbl = ttk.Label(f, text="", foreground="#666")
-        self.info_lbl.grid(row=r, column=2, columnspan=2, sticky="w")
+        self.info_lbl.grid(row=r, column=2, columnspan=3, sticky="w")
         r += 1
 
-        ttk.Separator(f).grid(row=r, column=0, columnspan=4, sticky="ew", pady=6)
+        ttk.Separator(f).grid(row=r, column=0, columnspan=5, sticky="ew", pady=6)
         r += 1
-        self.w_moves, self.w_pp = [], []
+        self.w_moves, self.w_pp, self.pp_max_lbls = [], [], []
+        self.shown_moves = [0, 0, 0, 0]  # move ids currently in the editor, to spot changes
+        self.editing_ppups = [0, 0, 0, 0]
         for i in range(4):
-            self.w_moves.append(row("Move %d" % (i + 1), SearchCombo(f, self.move_entries)))
+            combo = row("Move %d" % (i + 1), SearchCombo(f, self.move_entries))
+            for ev in ("<<ComboboxSelected>>", "<FocusOut>", "<Return>"):
+                combo.bind(ev, lambda e, i=i: self.on_move_changed(i), add="+")
+            self.w_moves.append(combo)
             self.w_pp.append(row("PP", ttk.Spinbox(f, from_=0, to=99, width=6), 2))
+            lbl = ttk.Label(f, text="", foreground="#666")
+            lbl.grid(row=r, column=4, sticky="w")
+            self.pp_max_lbls.append(lbl)
             r += 1
 
         ttk.Separator(f).grid(row=r, column=0, columnspan=4, sticky="ew", pady=6)
@@ -537,10 +551,15 @@ class App(tk.Tk):
         self._setw(self.w_friend, pk.friendship)
         self._setw(self.w_form, pk.form)
         self.v_shiny.set(pk.is_shiny)
+        self.w_gender.set(GENDER_CHOICES[{"♂": 0, "♀": 1}.get(pk.gender_symbol, 2)])
+        self.update_gender_hint(p)
+        self.editing_ppups = [pk.get_ppup(i) for i in range(4)]
         for i in range(4):
             m = pk.get_move(i)
             self.w_moves[i].set_id(m, gd.move_name(m) if m else "(none)")
             self._setw(self.w_pp[i], pk.get_pp(i))
+            self.shown_moves[i] = m
+            self.update_pp_max(i)
         for di, si in enumerate(STAT_DISPLAY_TO_STORE):
             self._setw(self.w_iv[di], pk.get_iv(si))
             self._setw(self.w_ev[di], pk.get_ev(si))
@@ -558,13 +577,47 @@ class App(tk.Tk):
         for di, si in enumerate(STAT_DISPLAY_TO_STORE):
             self.stat_lbls[di].config(text=str(stats[si]))
 
+    def update_gender_hint(self, p):
+        if p is None:
+            return
+        fixed = {0: "This species is always male", 254: "This species is always female",
+                 255: "This species is genderless"}.get(p.gender, "")
+        self.gender_hint.config(text=fixed)
+
+    def _pp_max_for(self, i, move):
+        ppups = self.editing_ppups[i] if move == self.shown_moves[i] else 0
+        return self.gd.max_pp(move, ppups)
+
+    def update_pp_max(self, i):
+        try:
+            m = self.w_moves[i].get_id()
+        except ValueError:
+            self.pp_max_lbls[i].config(text="")
+            return
+        mx = self._pp_max_for(i, m)
+        self.pp_max_lbls[i].config(text="/ %d" % mx if m else "")
+        self.w_pp[i].config(to=max(mx, 0))
+
+    def on_move_changed(self, i):
+        """When a move slot gets a different move, set its PP to that move's max (like the game does)."""
+        try:
+            m = self.w_moves[i].get_id()
+        except ValueError:
+            return
+        if m != self.shown_moves[i]:
+            self.editing_ppups[i] = 0  # the game resets PP Ups when a move is replaced
+            self.shown_moves[i] = m
+            self._setw(self.w_pp[i], self.gd.max_pp(m))
+        self.update_pp_max(i)
+
     def refill_pp(self):
         for i in range(4):
             try:
                 m = self.w_moves[i].get_id()
             except ValueError:
                 continue
-            self._setw(self.w_pp[i], self.gd.move_pp[m] if m < len(self.gd.move_pp) else 0)
+            self.on_move_changed(i)
+            self._setw(self.w_pp[i], self._pp_max_for(i, m))
 
     def apply_mon(self):
         i = self.current
@@ -597,8 +650,15 @@ class App(tk.Tk):
             pk.ball = self.w_ball.get_id()
             pk.friendship = self._int(self.w_friend, 0, 255, "Friendship")
             for m in range(4):
-                pk.set_move(m, self.w_moves[m].get_id())
-                pk.set_pp(m, self._int(self.w_pp[m], 0, 99, "PP"))
+                move = self.w_moves[m].get_id()
+                pp = self._int(self.w_pp[m], 0, 99, "PP")
+                if move != pk.get_move(m):
+                    # new move: PP Ups reset and PP becomes the new move's full PP
+                    pk.set_ppup(m, 0)
+                    pp = gd.max_pp(move)
+                pp = min(pp, gd.max_pp(move, pk.get_ppup(m)))  # never above the move's max
+                pk.set_move(m, move)
+                pk.set_pp(m, pp)
             ev_total = 0
             for di, si in enumerate(STAT_DISPLAY_TO_STORE):
                 pk.set_iv(si, self._int(self.w_iv[di], 0, 31, STAT_LABELS[di] + " IV"))
@@ -607,6 +667,9 @@ class App(tk.Tk):
                 ev_total += ev
             if ev_total > 510 and not messagebox.askyesno("EVs", "EV total is %d (normal max is 510). Keep it?" % ev_total):
                 return
+            want = GENDER_CHOICES.index(self.w_gender.get()) if self.w_gender.get() in GENDER_CHOICES else 2
+            if want < 2:
+                pk.set_gender(want, p.gender)  # before shiny: it may rewrite the PID's low byte
             if self.v_shiny.get() and not pk.is_shiny:
                 pk.make_shiny()
             elif not self.v_shiny.get() and pk.is_shiny:
