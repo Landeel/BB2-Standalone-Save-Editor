@@ -44,8 +44,50 @@ class NDSRom:
     def narc(self, path):
         return parse_narc(self.file(path))
 
+    def arm9(self):
+        """The main ARM9 code, decompressed (it holds the TM and item-icon tables)."""
+        hdr = self._read(0, 0x200)
+        off, _, _, size = struct.unpack_from("<IIII", hdr, 0x20)
+        data = self._read(off, size)
+        return blz_decompress(data) or data
+
     def close(self):
         self.f.close()
+
+
+def blz_decompress(data):
+    """Nintendo 'backwards LZ' used for ARM9/overlays. Returns None if not compressed."""
+    data = bytes(data)
+    if len(data) < 8:
+        return None
+    a, inc = struct.unpack_from("<II", data, len(data) - 8)
+    hdr, enc = a >> 24, a & 0xFFFFFF
+    if inc == 0 or hdr < 8 or enc > len(data):
+        return None
+    out = bytearray(data) + bytearray(inc)
+    src = len(data) - hdr
+    dst = len(out)
+    end = len(data) - enc
+    while src > end:
+        flags = data[src - 1]
+        src -= 1
+        for _ in range(8):
+            if src <= end:
+                break
+            if flags & 0x80:
+                x, y = data[src - 1], data[src - 2]
+                src -= 2
+                ln = (x >> 4) + 3
+                disp = (((x & 0xF) << 8) | y) + 3
+                for _ in range(ln):
+                    dst -= 1
+                    out[dst] = out[dst + disp]
+            else:
+                src -= 1
+                dst -= 1
+                out[dst] = data[src]
+            flags = (flags << 1) & 0xFF
+    return bytes(out)
 
 
 def parse_narc(data):

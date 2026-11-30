@@ -86,6 +86,11 @@ def labelled(name, i):
     return "%s (%d)" % (name, i)
 
 
+def natural_key(s):
+    """Sort key so 'TM9' < 'TM10' and case doesn't matter."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s.lower())]
+
+
 class SearchCombo(ttk.Combobox):
     """Combobox over 'Name (id)' entries. Typing filters the dropdown list."""
 
@@ -126,7 +131,7 @@ class SlotList(ttk.Treeview):
     def __init__(self, master):
         style = ttk.Style(master)
         style.configure("Slots.Treeview", rowheight=34, font=("Consolas", 10))
-        super().__init__(master, show="tree", selectmode="browse", style="Slots.Treeview", height=16)
+        super().__init__(master, show="tree", selectmode="browse", style="Slots.Treeview", height=14)
         self.column("#0", width=300)
         self._images = []
 
@@ -199,6 +204,10 @@ class App(tk.Tk):
         self.status.set("ROM loaded: %d species, %d moves, %d abilities, %d items. Open a save to begin."
                         % (len(self.gd.species), len(self.gd.moves), len(self.gd.abilities), len(self.gd.items)))
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        geo = self.cfg.get("window")
+        if geo and re.match(r"^\d+x\d+[+-]-?\d+[+-]-?\d+$", geo):
+            self.geometry(geo)
+        self._bind_shortcuts()
 
         last = self.cfg.get("last_save")
         if last and os.path.isfile(last):
@@ -310,12 +319,14 @@ class App(tk.Tk):
     # ---------------- setup ----------------
     def _build_lists(self):
         gd = self.gd
-        self.species_entries = [labelled(n, i) for i, n in enumerate(gd.species) if n and i > 0]
-        self.move_entries = [labelled("(none)", 0)] + [labelled(n, i) for i, n in enumerate(gd.moves)
-                                                       if i > 0 and n and not n.startswith("---")]
-        self.ability_entries = [labelled(n, i) for i, n in enumerate(gd.abilities) if i > 0 and n and n != "--"]
-        self.item_entries = [labelled("(none)", 0)] + [labelled(n, i) for i, n in enumerate(gd.items)
-                                                       if i > 0 and n and n != "???"]
+        self.species_entries = [labelled(n, i) for i, n in enumerate(gd.species)
+                                if n and i > 0 and (i < 650 or i >= 710)]  # dex order
+        alpha = lambda pairs: [labelled(n, i) for i, n in sorted(pairs, key=lambda p: natural_key(p[1]))]
+        self.move_entries = [labelled("(none)", 0)] + alpha(
+            (i, n) for i, n in enumerate(gd.moves) if i > 0 and n and not n.startswith("---"))
+        self.ability_entries = alpha((i, n) for i, n in enumerate(gd.abilities) if i > 0 and n and n != "--")
+        self.item_entries = [labelled("(none)", 0)] + alpha(
+            (i, gd.item_label(i)) for i, n in enumerate(gd.items) if i > 0 and n and n != "???")
         self.nature_entries = [labelled(n, i) for i, n in enumerate(gd.natures)]
         self.ball_entries = [labelled(n, i) for i, n in enumerate(gd.balls)]
 
@@ -361,7 +372,7 @@ class App(tk.Tk):
         left.pack(side="left", fill="y")
         self.source = ttk.Combobox(left, state="readonly", width=28)
         self.source.pack(fill="x")
-        self.source.bind("<<ComboboxSelected>>", lambda e: self.refresh_slots())
+        self.source.bind("<<ComboboxSelected>>", lambda e: self._on_source_change())
         self.slot_list = SlotList(left)
         self.slot_list.pack(fill="y", expand=True, pady=4)
         self.slot_list.bind("<<TreeviewSelect>>", lambda e: self._on_tree_select())
@@ -370,8 +381,10 @@ class App(tk.Tk):
         ttk.Button(btns, text="Copy", command=self.copy_slot).pack(side="left", expand=True, fill="x")
         ttk.Button(btns, text="Paste", command=self.paste_slot).pack(side="left", expand=True, fill="x")
         ttk.Button(btns, text="Clear", command=self.clear_slot).pack(side="left", expand=True, fill="x")
-        ttk.Button(left, text="Import Smogon / Showdown set...", command=self.import_set_dialog).pack(
+        ttk.Button(left, text="Import Smogon / Showdown set...  (Ctrl+I)", command=self.import_set_dialog).pack(
             fill="x", pady=(4, 0))
+        ttk.Label(left, text="Ctrl+C / Ctrl+V copy-paste • Del clear • PgUp/PgDn boxes\n"
+                             "Ctrl+Enter apply • Ctrl+S save", foreground="#666").pack(anchor="w", pady=(4, 0))
 
         f = ttk.Frame(self.pk_tab, padding=(12, 0))
         f.pack(side="left", fill="both", expand=True)
@@ -482,33 +495,60 @@ class App(tk.Tk):
             row=r, column=0, columnspan=4, sticky="ew", pady=12)
 
     def _build_bag_tab(self):
+        self._bag_icons = {}
         left = ttk.Frame(self.bag_tab)
         left.pack(side="left", fill="both", expand=True)
-        self.pocket = ttk.Combobox(left, state="readonly", values=[p[0] for p in POCKETS], width=20)
+        bar = ttk.Frame(left)
+        bar.pack(fill="x")
+        self.pocket = ttk.Combobox(bar, state="readonly", values=[p[0] for p in POCKETS], width=16)
         self.pocket.current(0)
-        self.pocket.pack(anchor="w")
+        self.pocket.pack(side="left")
         self.pocket.bind("<<ComboboxSelected>>", lambda e: self.refresh_bag())
-        self.bag_tree = ttk.Treeview(left, columns=("item", "qty"), show="headings", height=24)
-        self.bag_tree.heading("item", text="Item")
-        self.bag_tree.heading("qty", text="Qty")
-        self.bag_tree.column("item", width=320)
-        self.bag_tree.column("qty", width=60, anchor="e")
+        ttk.Label(bar, text="Filter").pack(side="left", padx=(12, 4))
+        self.v_bag_filter = tk.StringVar()
+        flt = ttk.Entry(bar, textvariable=self.v_bag_filter, width=18)
+        flt.pack(side="left")
+        self.v_bag_filter.trace_add("write", lambda *a: self.refresh_bag())
+        ttk.Button(bar, text="Sort A–Z", command=lambda: self.bag_sort("name")).pack(side="left", padx=(12, 2))
+        ttk.Button(bar, text="Sort by qty", command=lambda: self.bag_sort("qty")).pack(side="left", padx=2)
+
+        style = ttk.Style(self)
+        style.configure("Bag.Treeview", rowheight=34)
+        self.bag_tree = ttk.Treeview(left, columns=("qty",), show="tree headings", height=16,
+                                     style="Bag.Treeview", selectmode="browse")
+        self.bag_tree.heading("#0", text="Item  (click to sort A–Z)", command=lambda: self.bag_sort("name"))
+        self.bag_tree.heading("qty", text="Qty", command=lambda: self.bag_sort("qty"))
+        self.bag_tree.column("#0", width=360)
+        self.bag_tree.column("qty", width=70, anchor="e")
         self.bag_tree.pack(fill="both", expand=True, pady=4)
         self.bag_tree.bind("<<TreeviewSelect>>", lambda e: self.on_bag_select())
+        self.bag_tree.bind("<Delete>", lambda e: self.bag_remove())
+        self.bag_tree.bind("<Double-1>", lambda e: (self.w_bag_qty.focus_set(), self.w_bag_qty.selection_range(0, "end")))
 
         right = ttk.Frame(self.bag_tab, padding=12)
         right.pack(side="left", fill="y")
-        ttk.Label(right, text="Item").grid(row=0, column=0, sticky="w")
-        self.w_bag_item = SearchCombo(right, self.item_entries, 30)
-        self.w_bag_item.grid(row=0, column=1, pady=2)
-        ttk.Label(right, text="Quantity").grid(row=1, column=0, sticky="w")
+        self.bag_icon_lbl = ttk.Label(right)
+        self.bag_icon_lbl.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 8))
+        ttk.Label(right, text="Item").grid(row=0, column=1, sticky="w")
+        self.w_bag_item = SearchCombo(right, self.item_entries, 32)
+        self.w_bag_item.grid(row=0, column=2, columnspan=2, pady=2, sticky="w")
+        self.w_bag_item.bind("<<ComboboxSelected>>", lambda e: self.show_bag_item_info(), add="+")
+        self.w_bag_item.bind("<FocusOut>", lambda e: self.show_bag_item_info(), add="+")
+        ttk.Label(right, text="Quantity").grid(row=1, column=1, sticky="w")
         self.w_bag_qty = ttk.Spinbox(right, from_=1, to=999, width=8)
-        self.w_bag_qty.grid(row=1, column=1, sticky="w", pady=2)
-        ttk.Button(right, text="Update selected", command=self.bag_update).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 2))
-        ttk.Button(right, text="Add as new item", command=self.bag_add).grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
-        ttk.Button(right, text="Remove selected", command=self.bag_remove).grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
-        ttk.Label(right, text="Tip: put items in the pocket the game expects\n(e.g. TMs in TMs & HMs), or they may not show.",
-                  foreground="#666").grid(row=5, column=0, columnspan=2, sticky="w", pady=12)
+        self.w_bag_qty.grid(row=1, column=2, sticky="w", pady=2)
+        self.w_bag_qty.bind("<Return>", lambda e: self.bag_update() if self.bag_tree.selection() else self.bag_add())
+        ttk.Button(right, text="Max", width=5,
+                   command=lambda: self._setw(self.w_bag_qty, POCKETS[self.pocket.current()][3])).grid(row=1, column=3, sticky="w")
+        self.bag_desc = ttk.Label(right, text="", foreground="#666", wraplength=330, justify="left")
+        self.bag_desc.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 4))
+        ttk.Button(right, text="Update selected", command=self.bag_update).grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 2))
+        ttk.Button(right, text="Add as new item", command=self.bag_add).grid(row=4, column=0, columnspan=4, sticky="ew", pady=2)
+        ttk.Button(right, text="Remove selected  (Del)", command=self.bag_remove).grid(row=5, column=0, columnspan=4, sticky="ew", pady=2)
+        ttk.Label(right, text="Tips: double-click an item to edit its quantity, press Enter to\n"
+                              "apply. Put items in the pocket the game expects (e.g. TMs in\n"
+                              "TMs & HMs), or they may not show.",
+                  foreground="#666").grid(row=6, column=0, columnspan=4, sticky="w", pady=12)
 
     def _build_currency_tab(self):
         f = self.cur_tab
@@ -654,7 +694,11 @@ class App(tk.Tk):
                                 % (s.trainer_name, s.tid, s.sid, os.path.basename(path)))
         self.refresh_cap()
         self.source["values"] = ["Party"] + ["Box %d: %s" % (b + 1, s.box_name(b)) for b in range(BOX_COUNT)]
-        self.source.current(0)
+        try:
+            last_view = int(self.cfg.get("last_view", "0"))
+        except ValueError:
+            last_view = 0
+        self.source.current(last_view if 0 <= last_view <= BOX_COUNT else 0)
         self.refresh_slots()
         self.refresh_bag()
         self.refresh_currency()
@@ -694,7 +738,39 @@ class App(tk.Tk):
 
     def on_close(self):
         if self.confirm_discard():
+            self.cfg["window"] = self.geometry()
+            save_config(self.cfg)
             self.destroy()
+
+    def _on_source_change(self):
+        self.cfg["last_view"] = str(self.source.current())
+        save_config(self.cfg)
+        self.refresh_slots()
+
+    def _bind_shortcuts(self):
+        """Ctrl+S save, Ctrl+Enter apply, Ctrl+C / Ctrl+V / Delete on the Pokemon list,
+        Ctrl+I import a set, PageUp/PageDown change box."""
+        def in_text(e):
+            return isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, ttk.Spinbox, ttk.Combobox))
+        self.bind_all("<Control-s>", lambda e: self.do_save())
+        self.bind_all("<Control-Return>", lambda e: self.apply_mon())
+        self.bind_all("<Control-i>", lambda e: self.import_set_dialog())
+        self.slot_list.bind("<Control-c>", lambda e: self.copy_slot())
+        self.slot_list.bind("<Control-v>", lambda e: self.paste_slot())
+        self.slot_list.bind("<Delete>", lambda e: self.clear_slot())
+
+        def page(step):
+            def f(e):
+                if in_text(e) and not isinstance(e.widget, ttk.Combobox):
+                    return
+                i = max(0, min(BOX_COUNT, self.source.current() + step))
+                if i != self.source.current():
+                    self.source.current(i)
+                    self._on_source_change()
+                return "break"
+            return f
+        self.slot_list.bind("<Prior>", page(-1))
+        self.slot_list.bind("<Next>", page(1))
 
     # ---------------- slots ----------------
     # ---------------- sprites ----------------
@@ -1060,7 +1136,7 @@ class App(tk.Tk):
         self.w_nature.set_id(pk.nature, gd.natures[pk.nature] if pk.nature < 25 else "?")
         self.w_ability.set_id(pk.ability, gd.ability_name(pk.ability))
         self.v_hidden.set(pk.hidden_ability)
-        self.w_item.set_id(pk.held_item, gd.item_name(pk.held_item) if pk.held_item else "(none)")
+        self.w_item.set_id(pk.held_item, gd.item_label(pk.held_item) if pk.held_item else "(none)")
         self.w_ball.set_id(pk.ball, gd.balls[pk.ball] if pk.ball < len(gd.balls) else "?")
         self._setw(self.w_friend, pk.friendship)
         self._setw(self.w_form, pk.form)
@@ -1226,12 +1302,21 @@ class App(tk.Tk):
         self.mark("Updated %s." % gd.species_name(pk.species))
 
     # ---------------- bag ----------------
+    def item_icon(self, item):
+        if item not in self._bag_icons:
+            self._bag_icons[item] = self._photo(self.gd.item_icon_png(item)) or self.blank_icon
+        return self._bag_icons[item]
+
     def refresh_bag(self, keep=None):
         self.bag_tree.delete(*self.bag_tree.get_children())
         if not self.save:
             return
+        flt = self.v_bag_filter.get().strip().lower()
         for n, (item, qty) in enumerate(self.save.get_pocket(self.pocket.current())):
-            self.bag_tree.insert("", "end", iid=str(n), values=(labelled(self.gd.item_name(item), item), qty))
+            label = self.gd.item_label(item)
+            if flt and flt not in label.lower():
+                continue
+            self.bag_tree.insert("", "end", iid=str(n), text="  " + label, image=self.item_icon(item), values=(qty,))
         if keep is not None and self.bag_tree.exists(str(keep)):
             self.bag_tree.selection_set(str(keep))
             self.bag_tree.see(str(keep))
@@ -1241,8 +1326,32 @@ class App(tk.Tk):
         if not sel:
             return
         item, qty = self.save.get_pocket(self.pocket.current())[int(sel[0])]
-        self.w_bag_item.set_id(item, self.gd.item_name(item))
+        self.w_bag_item.set_id(item, self.gd.item_label(item))
         self._setw(self.w_bag_qty, qty)
+        self.show_bag_item_info()
+
+    def show_bag_item_info(self):
+        try:
+            item = self.w_bag_item.get_id()
+        except ValueError:
+            item = 0
+        self.bag_icon_lbl.config(image=self.item_icon(item) if item else self.blank_icon)
+        desc = self.gd.item_desc[item] if 0 < item < len(self.gd.item_desc) else ""
+        self.bag_desc.config(text=desc.replace("\n", " "))
+
+    def bag_sort(self, how):
+        """Reorder the pocket in the save: A-Z (numbers in names sort naturally) or by quantity."""
+        if not self.save:
+            return
+        p = self.pocket.current()
+        items = self.save.get_pocket(p)
+        if how == "name":
+            items.sort(key=lambda it: natural_key(self.gd.item_label(it[0])))
+        else:
+            items.sort(key=lambda it: (-it[1], natural_key(self.gd.item_label(it[0]))))
+        self.save.set_pocket(p, items)
+        self.refresh_bag()
+        self.mark("%s pocket sorted %s." % (POCKETS[p][0], "A–Z" if how == "name" else "by quantity"))
 
     def _bag_edit(self, fn):
         if not self.save:

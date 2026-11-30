@@ -1,5 +1,6 @@
 """Name lists and species data pulled from the Boundless Black 2 ROM."""
 import os
+import re
 import struct
 from rom import NDSRom, parse_gen5_text
 from gfx import parse_nclr, parse_ncgr, assemble_96, to_png
@@ -8,6 +9,11 @@ TEXT_NARC = "a/0/0/2"
 TXT_SPECIES, TXT_MOVES, TXT_ABILITIES, TXT_ITEMS, TXT_NATURES = 90, 403, 374, 64, 27
 PERSONAL_NARC = "a/0/1/6"
 MOVES_NARC = "a/0/2/1"
+TXT_ITEM_DESC, TXT_MOVE_DESC = 63, 402
+ITEM_ICON_NARC = "a/0/2/5"  # item icons: (RGCN, RLCN) pairs
+# The hack's new items (639+) use new icon files in item order starting at 1029. That
+# holds through item 823 (checked by eye); later items are skipped rather than guessed.
+NEW_ITEM_FIRST, NEW_ITEM_LAST, NEW_ICON_FIRST = 639, 823, 1029
 SPRITE_NARC = "a/0/0/4"  # battle sprites: 20 files per species (0 front, 1 female front, 18/19 palettes)
 ICON_NARC = "a/0/0/7"    # party icons: 0 = palettes, then 2 files per species from index 8
 
@@ -85,6 +91,19 @@ class GameData:
             self.natures = parse_gen5_text(texts[TXT_NATURES])[:25]
             self.personal = [Personal(p) for p in rom.narc(PERSONAL_NARC)]
             self.move_pp = [m[5] if len(m) > 5 else 0 for m in rom.narc(MOVES_NARC)]
+            self.item_desc = parse_gen5_text(texts[TXT_ITEM_DESC])
+            self.move_desc = parse_gen5_text(texts[TXT_MOVE_DESC])
+            move_data = rom.narc(MOVES_NARC)
+            self.move_type = [m[0] if m else 0 for m in move_data]
+            self.move_power = [m[3] if len(m) > 3 else 0 for m in move_data]
+            try:
+                self.item_icon_files = rom.narc(ITEM_ICON_NARC)
+            except Exception:
+                self.item_icon_files = None
+            try:
+                self._load_code_tables(rom.arm9())
+            except Exception:
+                self.tm_moves, self.item_icon_table = {}, []
             try:
                 self.sprite_files = rom.narc(SPRITE_NARC)
                 self.icon_files = rom.narc(ICON_NARC)
@@ -95,6 +114,95 @@ class GameData:
             rom.close()
         self.balls = [self.item_name(i) if i else "(none)" for i in BALL_ITEM_IDS]
         self._gfx_cache = {}
+
+    # ---------- TMs & item icons (tables inside the ARM9 code) ----------
+    def _load_code_tables(self, arm9):
+        import difflib
+        mv = {n: i for i, n in reversed(list(enumerate(self.moves)))}
+        hm = struct.pack("<6H", *[mv[x] for x in ("Cut", "Fly", "Surf", "Strength", "Waterfall", "Dive")])
+        hm_off = arm9.find(hm)
+        tm_off = hm_off - 92 * 2
+        table = struct.unpack_from("<101H", arm9, tm_off)  # TM01-92, HM01-06, TM93-95
+        tm = {}
+        norm = lambda s: re.sub(r"\s+", " ", s or "").strip()
+        by_desc = {}
+        power = lambda i: self.move_power[i] if i < len(self.move_power) else 0
+        for i, d in enumerate(self.move_desc):
+            if i and d:
+                k = norm(d)
+                # moves sharing a description (Absorb/Mega Drain/Giga Drain): keep the strongest
+                if k not in by_desc or power(i) > power(by_desc[k]):
+                    by_desc[k] = i
+        descs = list(by_desc)
+        for it, name in enumerate(self.items):
+            m = re.match(r"^(TM|HM)(\d+)$", name or "")
+            if not m:
+                continue
+            num, hmflag = int(m.group(2)), m.group(1) == "HM"
+            idx = None
+            if hmflag and num <= 6:
+                idx = 92 + num - 1
+            elif not hmflag and num <= 92:
+                idx = num - 1
+            elif not hmflag and num <= 95:
+                idx = 98 + num - 93
+            if idx is not None:
+                tm[it] = table[idx]
+                continue
+            # TMs the hack added: the item description is the move's description
+            d = norm(self.item_desc[it]) if it < len(self.item_desc) else ""
+            if d in by_desc:
+                tm[it] = by_desc[d]
+            else:
+                close = difflib.get_close_matches(d, descs, n=1, cutoff=0.8)
+                if close:
+                    tm[it] = by_desc[close[0]]
+        self.tm_moves = tm
+        # item icon table: (u16 gfx, u16 pal) per item, right after the TM table
+        off = tm_off + 101 * 2
+        off += (-off) % 4
+        if struct.unpack_from("<2H", arm9, off + 4) != (2, 3):
+            off = arm9.find(struct.pack("<6H", 2, 3, 4, 5, 6, 7)) - 4
+        n = NEW_ITEM_FIRST
+        self.item_icon_table = [struct.unpack_from("<2H", arm9, off + 4 * i) for i in range(n)]
+
+    def item_label(self, i):
+        """Item name, with the move for TMs/HMs (e.g. 'TM21 Frustration')."""
+        name = self.item_name(i)
+        mv = self.tm_moves.get(i) if hasattr(self, "tm_moves") else None
+        return "%s %s" % (name, self.move_name(mv)) if mv else name
+
+    def _item_icon_files(self, item):
+        if item < NEW_ITEM_FIRST and item < len(self.item_icon_table):
+            return self.item_icon_table[item]
+        if NEW_ITEM_FIRST <= item <= NEW_ITEM_LAST:
+            g = NEW_ICON_FIRST + 2 * (item - NEW_ITEM_FIRST)
+            return g, g + 1
+        mv = self.tm_moves.get(item)
+        if mv is not None:  # hack-added TM/HM: borrow a vanilla TM disc of the same type
+            t = self.move_type[mv] if mv < len(self.move_type) else 0
+            for want in (t, 0):  # same type, else a Normal-type disc (e.g. Fairy has none in Gen 5)
+                for it, m in self.tm_moves.items():
+                    if it < NEW_ITEM_FIRST and self.move_type[m] == want:
+                        return self.item_icon_table[it]
+        return None
+
+    def item_icon_png(self, item):
+        key = ("item", item)
+        if key in self._gfx_cache:
+            return self._gfx_cache[key]
+        png = None
+        try:
+            files = self._item_icon_files(item) if item else None
+            if files and self.item_icon_files:
+                g, p = files
+                if self.item_icon_files[g][:4] == b"RGCN" and self.item_icon_files[p][:4] == b"RLCN":
+                    w, h, px = parse_ncgr(self.item_icon_files[g], 32)
+                    png = to_png(w, h, px[:w * h], parse_nclr(self.item_icon_files[p])[0], 1)
+        except Exception:
+            png = None
+        self._gfx_cache[key] = png
+        return png
 
     # ---------- graphics ----------
     # Sprite/icon "blocks" follow the species list, except that Boundless Black 2 put its
