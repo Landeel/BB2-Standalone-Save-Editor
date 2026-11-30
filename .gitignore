@@ -1,0 +1,16 @@
+# Never commit game files or personal saves
+*.nds
+*.dsv
+*.sav
+*.bak
+*.ds[0-9]
+
+# Local settings written by the editor
+bb2editor.ini
+
+# Python / build output
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec

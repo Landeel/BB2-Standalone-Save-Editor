@@ -1,0 +1,699 @@
+"""BB2 Editor - a save editor for the Pokemon Black 2 rom hack Boundless Black 2."""
+import os
+import re
+import shutil
+import sys
+import time
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+# Folder the user sees: next to the .exe when packaged, else next to app.py
+APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else HERE
+CONFIG = os.path.join(APP_DIR, "bb2editor.ini")
+
+
+def load_config():
+    cfg = {}
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.rstrip("\n").split("=", 1)
+                    cfg[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return cfg
+
+
+def save_config(cfg):
+    try:
+        with open(CONFIG, "w", encoding="utf-8") as f:
+            for k, v in cfg.items():
+                f.write("%s=%s\n" % (k, v))
+    except OSError:
+        pass  # read-only location: just don't remember
+
+from gamedata import GameData, exp_for_level, level_for_exp  # noqa: E402
+from pk5 import PK5, STAT_NAMES  # noqa: E402
+from save5 import BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX  # noqa: E402
+
+ID_RE = re.compile(r"\((\d+)\)\s*$")
+STAT_LABELS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"]  # display order
+STAT_DISPLAY_TO_STORE = [0, 1, 2, 4, 5, 3]                # display index -> PK5 stat index
+
+
+def labelled(name, i):
+    return "%s (%d)" % (name, i)
+
+
+class SearchCombo(ttk.Combobox):
+    """Combobox over 'Name (id)' entries. Typing filters the dropdown list."""
+
+    def __init__(self, master, entries, width=24):
+        super().__init__(master, width=width)
+        self.all = entries
+        self.lookup = {}
+        for e in entries:
+            name = ID_RE.sub("", e).strip().lower()
+            self.lookup.setdefault(name, e)
+        self["values"] = entries
+        self.bind("<KeyRelease>", self._filter)
+
+    def _filter(self, event):
+        if event.keysym in ("Up", "Down", "Return", "Tab", "Escape"):
+            return
+        text = self.get().strip().lower()
+        self["values"] = [e for e in self.all if text in e.lower()] if text else self.all
+
+    def get_id(self):
+        text = self.get().strip()
+        m = ID_RE.search(text)
+        if m:
+            return int(m.group(1))
+        e = self.lookup.get(text.lower())
+        if e:
+            return int(ID_RE.search(e).group(1))
+        raise ValueError("Unknown entry: %r" % text)
+
+    def set_id(self, i, name):
+        self.set(labelled(name, i))
+        self["values"] = self.all
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("BB2 Editor - Boundless Black 2 save editor")
+        self.geometry("1100x700")
+        self.minsize(950, 620)
+        self.save = None
+        self.party = []
+        self.clipboard = None
+        self.current = None  # ("party", i) or ("box", box, slot)
+        self.modified = False
+        self.backed_up = False
+
+        self.cfg = load_config()
+        rom = self.cfg.get("rom")
+        if not (rom and os.path.isfile(rom)):
+            rom = GameData.find_rom(APP_DIR)
+        self.withdraw()
+        while True:
+            if not rom:
+                messagebox.showinfo("BB2 Editor", "Pick your Boundless Black 2 ROM (.nds) so names can be loaded.\n"
+                                                  "The editor will remember it.")
+                rom = filedialog.askopenfilename(title="Boundless Black 2 ROM", filetypes=[("NDS ROM", "*.nds")])
+                if not rom:
+                    self.destroy()
+                    return
+            try:
+                self.gd = GameData(rom)
+                break
+            except Exception as e:
+                messagebox.showerror("Can't read ROM", "%s\n\n%s" % (rom, e))
+                rom = None
+        self.cfg["rom"] = rom
+        save_config(self.cfg)
+        self.deiconify()
+        self.status = tk.StringVar(value="")
+        self._build_lists()
+        self._build_ui()
+        self.status.set("ROM loaded: %d species, %d moves, %d abilities, %d items. Open a save to begin."
+                        % (len(self.gd.species), len(self.gd.moves), len(self.gd.abilities), len(self.gd.items)))
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        last = self.cfg.get("last_save")
+        if last and os.path.isfile(last):
+            self.open_save(last)
+        else:
+            for d in (APP_DIR, os.path.dirname(APP_DIR)):
+                default = os.path.join(d, "DeSmuME X432R", "Battery", "Boundless Black 2.dsv")
+                if os.path.exists(default):
+                    self.open_save(default)
+                    break
+
+    # ---------------- setup ----------------
+    def _build_lists(self):
+        gd = self.gd
+        self.species_entries = [labelled(n, i) for i, n in enumerate(gd.species) if n and i > 0]
+        self.move_entries = [labelled("(none)", 0)] + [labelled(n, i) for i, n in enumerate(gd.moves)
+                                                       if i > 0 and n and not n.startswith("---")]
+        self.ability_entries = [labelled(n, i) for i, n in enumerate(gd.abilities) if i > 0 and n and n != "--"]
+        self.item_entries = [labelled("(none)", 0)] + [labelled(n, i) for i, n in enumerate(gd.items)
+                                                       if i > 0 and n and n != "???"]
+        self.nature_entries = [labelled(n, i) for i, n in enumerate(gd.natures)]
+        self.ball_entries = [labelled(n, i) for i, n in enumerate(gd.balls)]
+
+    def _build_ui(self):
+        top = ttk.Frame(self, padding=6)
+        top.pack(fill="x")
+        ttk.Button(top, text="Open save...", command=self.ask_open).pack(side="left")
+        ttk.Button(top, text="Save", command=self.do_save).pack(side="left", padx=4)
+        ttk.Button(top, text="Save as...", command=self.do_save_as).pack(side="left")
+        self.trainer_lbl = ttk.Label(top, text="")
+        self.trainer_lbl.pack(side="left", padx=16)
+
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=6)
+        self.pk_tab = ttk.Frame(nb, padding=6)
+        self.bag_tab = ttk.Frame(nb, padding=6)
+        nb.add(self.pk_tab, text="Pokémon")
+        nb.add(self.bag_tab, text="Bag")
+        self.cur_tab = ttk.Frame(nb, padding=16)
+        nb.add(self.cur_tab, text="Money & BP")
+        self._build_currency_tab()
+        self._build_pk_tab()
+        self._build_bag_tab()
+
+        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w", padding=4).pack(fill="x", side="bottom")
+
+    def _build_pk_tab(self):
+        left = ttk.Frame(self.pk_tab)
+        left.pack(side="left", fill="y")
+        self.source = ttk.Combobox(left, state="readonly", width=28)
+        self.source.pack(fill="x")
+        self.source.bind("<<ComboboxSelected>>", lambda e: self.refresh_slots())
+        self.slot_list = tk.Listbox(left, width=34, height=30, exportselection=False, font=("Consolas", 10))
+        self.slot_list.pack(fill="y", expand=True, pady=4)
+        self.slot_list.bind("<<ListboxSelect>>", lambda e: self.on_slot_select())
+        btns = ttk.Frame(left)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Copy", command=self.copy_slot).pack(side="left", expand=True, fill="x")
+        ttk.Button(btns, text="Paste", command=self.paste_slot).pack(side="left", expand=True, fill="x")
+        ttk.Button(btns, text="Clear", command=self.clear_slot).pack(side="left", expand=True, fill="x")
+
+        f = ttk.Frame(self.pk_tab, padding=(12, 0))
+        f.pack(side="left", fill="both", expand=True)
+        self.form = f
+        r = 0
+
+        def row(label, widget, col=0):
+            ttk.Label(f, text=label).grid(row=r, column=col, sticky="w", pady=2)
+            widget.grid(row=r, column=col + 1, sticky="w", pady=2, padx=(4, 16))
+            return widget
+
+        self.w_species = row("Species", SearchCombo(f, self.species_entries))
+        self.w_nick = row("Nickname", ttk.Entry(f, width=16), 2)
+        r += 1
+        self.w_level = row("Level", ttk.Spinbox(f, from_=1, to=100, width=6))
+        self.w_nature = row("Nature", SearchCombo(f, self.nature_entries, 14), 2)
+        r += 1
+        self.w_ability = row("Ability", SearchCombo(f, self.ability_entries))
+        self.v_hidden = tk.BooleanVar()
+        row("", ttk.Checkbutton(f, text="Hidden ability flag", variable=self.v_hidden), 2)
+        r += 1
+        self.ability_hint = ttk.Label(f, text="", foreground="#666")
+        self.ability_hint.grid(row=r, column=1, columnspan=3, sticky="w")
+        r += 1
+        self.w_item = row("Held item", SearchCombo(f, self.item_entries))
+        self.w_ball = row("Ball", SearchCombo(f, self.ball_entries, 14), 2)
+        r += 1
+        self.w_friend = row("Friendship", ttk.Spinbox(f, from_=0, to=255, width=6))
+        self.w_form = row("Form", ttk.Spinbox(f, from_=0, to=31, width=6), 2)
+        r += 1
+        self.v_shiny = tk.BooleanVar()
+        row("", ttk.Checkbutton(f, text="Shiny", variable=self.v_shiny))
+        self.info_lbl = ttk.Label(f, text="", foreground="#666")
+        self.info_lbl.grid(row=r, column=2, columnspan=2, sticky="w")
+        r += 1
+
+        ttk.Separator(f).grid(row=r, column=0, columnspan=4, sticky="ew", pady=6)
+        r += 1
+        self.w_moves, self.w_pp = [], []
+        for i in range(4):
+            self.w_moves.append(row("Move %d" % (i + 1), SearchCombo(f, self.move_entries)))
+            self.w_pp.append(row("PP", ttk.Spinbox(f, from_=0, to=99, width=6), 2))
+            r += 1
+
+        ttk.Separator(f).grid(row=r, column=0, columnspan=4, sticky="ew", pady=6)
+        r += 1
+        grid = ttk.Frame(f)
+        grid.grid(row=r, column=0, columnspan=4, sticky="w")
+        ttk.Label(grid, text="").grid(row=0, column=0)
+        ttk.Label(grid, text="IV").grid(row=0, column=1)
+        ttk.Label(grid, text="EV").grid(row=0, column=2)
+        ttk.Label(grid, text="Stat").grid(row=0, column=3)
+        self.w_iv, self.w_ev, self.stat_lbls = [], [], []
+        for i, name in enumerate(STAT_LABELS):
+            ttk.Label(grid, text=name, width=5).grid(row=i + 1, column=0, sticky="w")
+            iv = ttk.Spinbox(grid, from_=0, to=31, width=5)
+            ev = ttk.Spinbox(grid, from_=0, to=252, width=5)
+            iv.grid(row=i + 1, column=1, padx=3, pady=1)
+            ev.grid(row=i + 1, column=2, padx=3, pady=1)
+            lbl = ttk.Label(grid, text="", width=6)
+            lbl.grid(row=i + 1, column=3, padx=6)
+            self.w_iv.append(iv)
+            self.w_ev.append(ev)
+            self.stat_lbls.append(lbl)
+        side = ttk.Frame(grid)
+        side.grid(row=1, column=4, rowspan=6, padx=16, sticky="n")
+        ttk.Button(side, text="Max all IVs", command=lambda: [self._setw(w, 31) for w in self.w_iv]).pack(fill="x")
+        ttk.Button(side, text="Clear EVs", command=lambda: [self._setw(w, 0) for w in self.w_ev]).pack(fill="x", pady=4)
+        ttk.Button(side, text="Refill PP", command=self.refill_pp).pack(fill="x")
+        r += 1
+        ttk.Button(f, text="Apply changes to this Pokémon", command=self.apply_mon).grid(
+            row=r, column=0, columnspan=4, sticky="ew", pady=12)
+
+    def _build_bag_tab(self):
+        left = ttk.Frame(self.bag_tab)
+        left.pack(side="left", fill="both", expand=True)
+        self.pocket = ttk.Combobox(left, state="readonly", values=[p[0] for p in POCKETS], width=20)
+        self.pocket.current(0)
+        self.pocket.pack(anchor="w")
+        self.pocket.bind("<<ComboboxSelected>>", lambda e: self.refresh_bag())
+        self.bag_tree = ttk.Treeview(left, columns=("item", "qty"), show="headings", height=24)
+        self.bag_tree.heading("item", text="Item")
+        self.bag_tree.heading("qty", text="Qty")
+        self.bag_tree.column("item", width=320)
+        self.bag_tree.column("qty", width=60, anchor="e")
+        self.bag_tree.pack(fill="both", expand=True, pady=4)
+        self.bag_tree.bind("<<TreeviewSelect>>", lambda e: self.on_bag_select())
+
+        right = ttk.Frame(self.bag_tab, padding=12)
+        right.pack(side="left", fill="y")
+        ttk.Label(right, text="Item").grid(row=0, column=0, sticky="w")
+        self.w_bag_item = SearchCombo(right, self.item_entries, 30)
+        self.w_bag_item.grid(row=0, column=1, pady=2)
+        ttk.Label(right, text="Quantity").grid(row=1, column=0, sticky="w")
+        self.w_bag_qty = ttk.Spinbox(right, from_=1, to=999, width=8)
+        self.w_bag_qty.grid(row=1, column=1, sticky="w", pady=2)
+        ttk.Button(right, text="Update selected", command=self.bag_update).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 2))
+        ttk.Button(right, text="Add as new item", command=self.bag_add).grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
+        ttk.Button(right, text="Remove selected", command=self.bag_remove).grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(right, text="Tip: put items in the pocket the game expects\n(e.g. TMs in TMs & HMs), or they may not show.",
+                  foreground="#666").grid(row=5, column=0, columnspan=2, sticky="w", pady=12)
+
+    def _build_currency_tab(self):
+        f = self.cur_tab
+        self.w_money = ttk.Spinbox(f, from_=0, to=MONEY_MAX, increment=1000, width=12)
+        self.w_bp = ttk.Spinbox(f, from_=0, to=BP_MAX, increment=10, width=12)
+        rows = [("Money (₽)", self.w_money, MONEY_MAX), ("BP (Battle Points)", self.w_bp, BP_MAX)]
+        for r, (label, w, mx) in enumerate(rows):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=6)
+            w.grid(row=r, column=1, sticky="w", padx=8)
+            ttk.Button(f, text="Max", command=lambda w=w, mx=mx: self._setw(w, mx)).grid(row=r, column=2, padx=4)
+            ttk.Label(f, text="max %s" % format(mx, ","), foreground="#666").grid(row=r, column=3, sticky="w")
+        ttk.Button(f, text="Apply", command=self.apply_currency).grid(row=2, column=0, columnspan=3, sticky="ew", pady=14)
+        ttk.Label(f, text="BP is spent at the Battle Subway and PWT counters.", foreground="#666").grid(
+            row=3, column=0, columnspan=4, sticky="w")
+
+    def refresh_currency(self):
+        if self.save:
+            self._setw(self.w_money, self.save.money)
+            self._setw(self.w_bp, self.save.bp)
+
+    def apply_currency(self):
+        if not self.save:
+            return
+        try:
+            money = self._int(self.w_money, 0, MONEY_MAX, "Money")
+            bp = self._int(self.w_bp, 0, BP_MAX, "BP")
+        except ValueError as e:
+            messagebox.showerror("Money & BP", str(e))
+            return
+        if money != self.save.money:
+            self.save.money = money
+        if bp != self.save.bp:
+            self.save.bp = bp
+        self.mark("Money set to ₽%s, BP set to %d." % (format(money, ","), bp))
+
+    # ---------------- helpers ----------------
+    @staticmethod
+    def _setw(w, v):
+        w.delete(0, "end")
+        w.insert(0, str(v))
+
+    @staticmethod
+    def _int(w, lo, hi, name):
+        try:
+            v = int(w.get())
+        except ValueError:
+            raise ValueError("%s must be a number" % name)
+        if not lo <= v <= hi:
+            raise ValueError("%s must be between %d and %d" % (name, lo, hi))
+        return v
+
+    def mark(self, msg):
+        self.modified = True
+        self.status.set(msg + "   (not saved yet; click Save)")
+
+    def describe(self, pk):
+        if pk.is_empty:
+            return "-- empty --"
+        p = self.gd.personal_for(pk.species, pk.form)
+        lv = level_for_exp(p.growth, pk.exp) if p else "?"
+        name = "Egg" if pk.is_egg else self.gd.species_name(pk.species)
+        star = " ★" if pk.is_shiny else ""
+        return "%-14s Lv%-3s%s" % (name, lv, star)
+
+    # ---------------- file ----------------
+    def ask_open(self):
+        if not self.confirm_discard():
+            return
+        path = filedialog.askopenfilename(title="Open Boundless Black 2 save",
+                                          filetypes=[("Save files", "*.dsv *.sav"), ("All files", "*.*")])
+        if path:
+            self.open_save(path)
+
+    def open_save(self, path):
+        try:
+            s = BB2Save(path)
+        except SaveError as e:
+            messagebox.showerror("Can't open save", str(e))
+            return
+        bad = s.verify()
+        if bad:
+            messagebox.showwarning("Checksum warning",
+                                   "Some blocks already had bad checksums before editing:\n%s" % bad)
+        if not s.seal_ok():
+            messagebox.showwarning("Seal warning",
+                                   "This save's B2DEXEXT seal doesn't match its main data, so the game may "
+                                   "call it corrupted. Saving from this editor will re-seal it.")
+        self.save = s
+        self.cfg["last_save"] = os.path.abspath(path)
+        save_config(self.cfg)
+        self.party = s.get_party()
+        self.modified = False
+        self.backed_up = False
+        self.trainer_lbl.config(text="Trainer: %s   TID %05d   SID %05d   File: %s"
+                                % (s.trainer_name, s.tid, s.sid, os.path.basename(path)))
+        self.source["values"] = ["Party"] + ["Box %d: %s" % (b + 1, s.box_name(b)) for b in range(BOX_COUNT)]
+        self.source.current(0)
+        self.refresh_slots()
+        self.refresh_bag()
+        self.refresh_currency()
+        self.status.set("Opened %s. Close the game in DeSmuME before saving edits." % path)
+
+    def _write(self, path):
+        if self.save is None:
+            return
+        if not self.backed_up and os.path.exists(path):
+            bak = "%s.%s.bak" % (path, time.strftime("%Y%m%d-%H%M%S"))
+            shutil.copy2(path, bak)
+            self.backed_up = True
+        self.save.set_party(self.party)
+        self.save.save(path)
+        self.modified = False
+        self.status.set("Saved to %s (backup kept next to it). Load the ROM in DeSmuME to see changes." % path)
+
+    def do_save(self):
+        if self.save:
+            try:
+                self._write(self.save.path)
+            except Exception as e:
+                messagebox.showerror("Save failed", str(e))
+
+    def do_save_as(self):
+        if not self.save:
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".dsv",
+                                            filetypes=[("DeSmuME save", "*.dsv"), ("Raw save", "*.sav")])
+        if path:
+            self.save.path = path
+            self.backed_up = False
+            self.do_save()
+
+    def confirm_discard(self):
+        return not self.modified or messagebox.askyesno("Unsaved changes", "Discard unsaved changes?")
+
+    def on_close(self):
+        if self.confirm_discard():
+            self.destroy()
+
+    # ---------------- slots ----------------
+    def in_party(self):
+        return self.source.current() == 0
+
+    def refresh_slots(self, keep=None):
+        self.slot_list.delete(0, "end")
+        if self.in_party():
+            for i, pk in enumerate(self.party):
+                self.slot_list.insert("end", "%d  %s" % (i + 1, self.describe(pk)))
+            if len(self.party) < 6:
+                self.slot_list.insert("end", "%d  -- empty (paste here to add) --" % (len(self.party) + 1))
+        else:
+            box = self.source.current() - 1
+            for i in range(BOX_SLOTS):
+                self.slot_list.insert("end", "%02d %s" % (i + 1, self.describe(self.save.get_box_mon(box, i))))
+        if keep is not None and keep < self.slot_list.size():
+            self.slot_list.selection_set(keep)
+            self.slot_list.see(keep)
+        else:
+            self.current = None
+
+    def selected_slot(self):
+        sel = self.slot_list.curselection()
+        return sel[0] if sel else None
+
+    def get_selected_mon(self):
+        i = self.selected_slot()
+        if i is None:
+            return None
+        if self.in_party():
+            return self.party[i] if i < len(self.party) else None
+        return self.save.get_box_mon(self.source.current() - 1, i)
+
+    def put_mon(self, i, pk):
+        """Store pk at slot i of the current view (pk=None clears)."""
+        if self.in_party():
+            if pk is None:
+                if len(self.party) <= 1:
+                    raise ValueError("The party can't be empty.")
+                if i < len(self.party):
+                    del self.party[i]
+                return
+            pk = pk.copy()
+            self.recalc_party(pk)
+            if i < len(self.party):
+                self.party[i] = pk
+            else:
+                self.party.append(pk)
+        else:
+            self.save.set_box_mon(self.source.current() - 1, i, pk)
+
+    def recalc_party(self, pk):
+        p = self.gd.personal_for(pk.species, pk.form)
+        lv = level_for_exp(p.growth, pk.exp)
+        pk.set_party_stats(lv, self.gd.calc_stats(pk, lv))
+
+    def copy_slot(self):
+        pk = self.get_selected_mon()
+        if pk and not pk.is_empty:
+            self.clipboard = pk.copy()
+            self.status.set("Copied %s." % self.gd.species_name(pk.species))
+
+    def paste_slot(self):
+        i = self.selected_slot()
+        if i is None or self.clipboard is None:
+            return
+        cur = self.get_selected_mon()
+        if cur and not cur.is_empty and not messagebox.askyesno("Overwrite?", "Replace the Pokémon in this slot?"):
+            return
+        try:
+            self.put_mon(i, self.clipboard)
+        except ValueError as e:
+            messagebox.showerror("Can't paste", str(e))
+            return
+        self.refresh_slots(keep=min(i, self.slot_list.size() - 1))
+        self.on_slot_select()
+        self.mark("Pasted %s." % self.gd.species_name(self.clipboard.species))
+
+    def clear_slot(self):
+        i = self.selected_slot()
+        pk = self.get_selected_mon()
+        if i is None or pk is None or pk.is_empty:
+            return
+        if not messagebox.askyesno("Clear slot", "Remove %s from this slot?" % self.gd.species_name(pk.species)):
+            return
+        try:
+            self.put_mon(i, None)
+        except ValueError as e:
+            messagebox.showerror("Can't clear", str(e))
+            return
+        self.refresh_slots(keep=i)
+        self.on_slot_select()
+        self.mark("Slot cleared.")
+
+    # ---------------- editor ----------------
+    def on_slot_select(self):
+        pk = self.get_selected_mon()
+        if pk is None or pk.is_empty:
+            self.current = None
+            self.info_lbl.config(text="Empty slot. Copy a Pokémon and Paste it here.")
+            return
+        self.current = self.selected_slot()
+        gd = self.gd
+        self.w_species.set_id(pk.species, gd.species_name(pk.species))
+        self._setw(self.w_nick, pk.nickname)
+        p = gd.personal_for(pk.species, pk.form)
+        self._setw(self.w_level, level_for_exp(p.growth, pk.exp) if p else 1)
+        self.w_nature.set_id(pk.nature, gd.natures[pk.nature] if pk.nature < 25 else "?")
+        self.w_ability.set_id(pk.ability, gd.ability_name(pk.ability))
+        self.v_hidden.set(pk.hidden_ability)
+        self.w_item.set_id(pk.held_item, gd.item_name(pk.held_item) if pk.held_item else "(none)")
+        self.w_ball.set_id(pk.ball, gd.balls[pk.ball] if pk.ball < len(gd.balls) else "?")
+        self._setw(self.w_friend, pk.friendship)
+        self._setw(self.w_form, pk.form)
+        self.v_shiny.set(pk.is_shiny)
+        for i in range(4):
+            m = pk.get_move(i)
+            self.w_moves[i].set_id(m, gd.move_name(m) if m else "(none)")
+            self._setw(self.w_pp[i], pk.get_pp(i))
+        for di, si in enumerate(STAT_DISPLAY_TO_STORE):
+            self._setw(self.w_iv[di], pk.get_iv(si))
+            self._setw(self.w_ev[di], pk.get_ev(si))
+        self.show_stats(pk)
+        if p:
+            self.ability_hint.config(text="Species abilities: " + " / ".join(gd.ability_name(a) for a in p.abilities))
+        self.info_lbl.config(text="Gender %s   OT %s   PID %08X%s" % (
+            pk.gender_symbol, pk.ot_name, pk.pid, "   EGG" if pk.is_egg else ""))
+
+    def show_stats(self, pk):
+        p = self.gd.personal_for(pk.species, pk.form)
+        if not p:
+            return
+        stats = self.gd.calc_stats(pk, level_for_exp(p.growth, pk.exp))
+        for di, si in enumerate(STAT_DISPLAY_TO_STORE):
+            self.stat_lbls[di].config(text=str(stats[si]))
+
+    def refill_pp(self):
+        for i in range(4):
+            try:
+                m = self.w_moves[i].get_id()
+            except ValueError:
+                continue
+            self._setw(self.w_pp[i], self.gd.move_pp[m] if m < len(self.gd.move_pp) else 0)
+
+    def apply_mon(self):
+        i = self.current
+        pk = self.get_selected_mon() if i is not None else None
+        if pk is None or pk.is_empty:
+            messagebox.showinfo("Nothing selected", "Select a Pokémon first.")
+            return
+        pk = pk.copy()
+        gd = self.gd
+        try:
+            old_species = pk.species
+            species = self.w_species.get_id()
+            pk.species = species
+            pk.form = self._int(self.w_form, 0, 31, "Form")
+            p = gd.personal_for(species, pk.form)
+            if p is None:
+                raise ValueError("No species data for #%d" % species)
+            level = self._int(self.w_level, 1, 100, "Level")
+            if level_for_exp(p.growth, pk.exp) != level or species != old_species:
+                pk.exp = exp_for_level(p.growth, level)
+            nick = self.w_nick.get()
+            if not pk.is_nicknamed and (nick == gd.species_name(old_species) or not nick):
+                nick = gd.species_name(species)
+            pk.nickname = nick[:10]
+            pk.is_nicknamed = nick[:10] != gd.species_name(species)[:10]
+            pk.nature = self.w_nature.get_id()
+            pk.ability = self.w_ability.get_id()
+            pk.hidden_ability = self.v_hidden.get()
+            pk.held_item = self.w_item.get_id()
+            pk.ball = self.w_ball.get_id()
+            pk.friendship = self._int(self.w_friend, 0, 255, "Friendship")
+            for m in range(4):
+                pk.set_move(m, self.w_moves[m].get_id())
+                pk.set_pp(m, self._int(self.w_pp[m], 0, 99, "PP"))
+            ev_total = 0
+            for di, si in enumerate(STAT_DISPLAY_TO_STORE):
+                pk.set_iv(si, self._int(self.w_iv[di], 0, 31, STAT_LABELS[di] + " IV"))
+                ev = self._int(self.w_ev[di], 0, 255, STAT_LABELS[di] + " EV")
+                pk.set_ev(si, ev)
+                ev_total += ev
+            if ev_total > 510 and not messagebox.askyesno("EVs", "EV total is %d (normal max is 510). Keep it?" % ev_total):
+                return
+            if self.v_shiny.get() and not pk.is_shiny:
+                pk.make_shiny()
+            elif not self.v_shiny.get() and pk.is_shiny:
+                pk.pid = pk.pid ^ 0x10000000  # breaks the shiny match without touching nature-relevant low bits
+            pk.set_gender_from_ratio(p.gender)
+        except ValueError as e:
+            messagebox.showerror("Can't apply", str(e))
+            return
+        self.put_mon(i, pk)
+        self.refresh_slots(keep=i)
+        self.on_slot_select()
+        self.mark("Updated %s." % gd.species_name(pk.species))
+
+    # ---------------- bag ----------------
+    def refresh_bag(self, keep=None):
+        self.bag_tree.delete(*self.bag_tree.get_children())
+        if not self.save:
+            return
+        for n, (item, qty) in enumerate(self.save.get_pocket(self.pocket.current())):
+            self.bag_tree.insert("", "end", iid=str(n), values=(labelled(self.gd.item_name(item), item), qty))
+        if keep is not None and self.bag_tree.exists(str(keep)):
+            self.bag_tree.selection_set(str(keep))
+            self.bag_tree.see(str(keep))
+
+    def on_bag_select(self):
+        sel = self.bag_tree.selection()
+        if not sel:
+            return
+        item, qty = self.save.get_pocket(self.pocket.current())[int(sel[0])]
+        self.w_bag_item.set_id(item, self.gd.item_name(item))
+        self._setw(self.w_bag_qty, qty)
+
+    def _bag_edit(self, fn):
+        if not self.save:
+            return
+        p = self.pocket.current()
+        items = self.save.get_pocket(p)
+        try:
+            keep = fn(items)
+        except ValueError as e:
+            messagebox.showerror("Bag", str(e))
+            return
+        if len(items) > POCKETS[p][2]:
+            messagebox.showerror("Bag", "This pocket is full.")
+            return
+        self.save.set_pocket(p, items)
+        self.refresh_bag(keep)
+        self.mark("Bag updated.")
+
+    def _bag_values(self):
+        item = self.w_bag_item.get_id()
+        if item == 0:
+            raise ValueError("Pick an item.")
+        maxq = POCKETS[self.pocket.current()][3]
+        return item, self._int(self.w_bag_qty, 1, maxq, "Quantity")
+
+    def bag_update(self):
+        sel = self.bag_tree.selection()
+        if not sel:
+            return
+
+        def fn(items):
+            items[int(sel[0])] = list(self._bag_values())
+            return int(sel[0])
+        self._bag_edit(fn)
+
+    def bag_add(self):
+        def fn(items):
+            item, qty = self._bag_values()
+            for n, it in enumerate(items):
+                if it[0] == item:
+                    it[1] = qty
+                    return n
+            items.append([item, qty])
+            return len(items) - 1
+        self._bag_edit(fn)
+
+    def bag_remove(self):
+        sel = self.bag_tree.selection()
+        if not sel:
+            return
+
+        def fn(items):
+            del items[int(sel[0])]
+            return None
+        self._bag_edit(fn)
+
+
+if __name__ == "__main__":
+    App().mainloop()
