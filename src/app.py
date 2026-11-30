@@ -389,11 +389,23 @@ class App(tk.Tk):
         f = ttk.Frame(self.pk_tab, padding=(12, 0))
         f.pack(side="left", fill="both", expand=True)
         self.form = f
-        box = ttk.Frame(f, width=200, height=200, relief="groove")
-        box.grid(row=0, column=5, rowspan=9, sticky="n", padx=(12, 0))
+        sprites = ttk.Frame(f)
+        sprites.grid(row=0, column=5, rowspan=20, sticky="n", padx=(12, 0))
+        box = ttk.Frame(sprites, width=200, height=200, relief="groove")
+        box.pack()
         box.pack_propagate(False)
         self.sprite_lbl = ttk.Label(box, anchor="center")
         self.sprite_lbl.pack(fill="both", expand=True)
+        self.mega_caption = ttk.Label(sprites, text="", foreground="#7a3db8")
+        self.mega_caption.pack(pady=(6, 0))
+        mbox = ttk.Frame(sprites, width=200, height=200)
+        mbox.pack()
+        mbox.pack_propagate(False)
+        self.mega_lbl = ttk.Label(mbox, anchor="center")
+        self.mega_lbl.pack(fill="both", expand=True)
+        self._mega_photo = None
+        self._shown_species = None
+        self._editing_egg = False
         r = 0
 
         def row(label, widget, col=0):
@@ -423,7 +435,11 @@ class App(tk.Tk):
         self.w_ball = row("Ball", SearchCombo(f, self.ball_entries, 14), 2)
         r += 1
         self.w_friend = row("Friendship", ttk.Spinbox(f, from_=0, to=255, width=6))
-        self.w_form = row("Form", ttk.Spinbox(f, from_=0, to=31, width=6), 2)
+        self.w_form = row("Form", ttk.Spinbox(f, from_=0, to=31, width=6, command=self.preview_sprite), 2)
+        for ev in ("<KeyRelease>", "<FocusOut>", "<Return>"):
+            self.w_form.bind(ev, lambda e: self.preview_sprite(), add="+")
+        for ev in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
+            self.w_item.bind(ev, lambda e: self.preview_sprite(), add="+")
         r += 1
         self.w_gender = row("Gender", ttk.Combobox(f, state="readonly", width=12,
                                                    values=GENDER_CHOICES))
@@ -791,30 +807,64 @@ class App(tk.Tk):
         return self._icon_photos[key]
 
     def preview_sprite(self):
-        """Show the sprite for what's picked in the editor right now (before Apply)."""
-        if self.current is None:
+        """Show the sprites for what's picked in the editor right now (before Apply):
+        species + form + shiny + gender, and the Mega/Primal/G-Max form if the held item
+        triggers one. Also refills the nickname when the species changes (unless custom)."""
+        if self.current is None or self._editing_egg:
             return
+        gd = self.gd
         try:
             species = self.w_species.get_id()
         except ValueError:
             return
-        if not 0 < species < len(self.gd.species):
+        if not 0 < species < len(gd.species):
             return
+        if self._shown_species is not None and species != self._shown_species:
+            old = gd.species_name(self._shown_species)[:10]
+            nick = self.w_nick.get().strip()
+            if not nick or nick == old:  # not a custom nickname: follow the species
+                self._setw(self.w_nick, gd.species_name(species)[:10])
+            self._setw(self.w_form, 0)  # forms differ per species
+        self._shown_species = species
+        try:
+            form = max(0, min(31, int(self.w_form.get())))
+        except ValueError:
+            form = 0
+        shiny = self.v_shiny.get()
         female = self.w_gender.get().startswith("Female")
-        png = self.gd.sprite_png(species, self.v_shiny.get(), female)
+        png = gd.sprite_png(species, shiny, female, form=form)
         self._sprite_photo = self._photo(png)
         self.sprite_lbl.config(image=self._sprite_photo or "", text="" if png else "(no sprite)")
-        p = self.gd.personal_for(species, 0)
+        try:
+            item = self.w_item.get_id()
+        except ValueError:
+            item = 0
+        mega = gd.mega_form(species, item) if item else None
+        if mega:
+            mform, kind = mega
+            mpng = gd.sprite_png(species, shiny, female, form=mform)
+            self._mega_photo = self._photo(mpng)
+            self.mega_caption.config(text="%s form (holding %s)" % (kind, gd.item_name(item)))
+            self.mega_lbl.config(image=self._mega_photo or "", text="" if mpng else "(no sprite)")
+        else:
+            self._mega_photo = None
+            self.mega_caption.config(text="")
+            self.mega_lbl.config(image="", text="")
+        p = gd.personal_for(species, 0)
         if p:
-            self.ability_hint.config(text="Species abilities: " + " / ".join(self.gd.ability_name(a) for a in p.abilities))
+            self.ability_hint.config(text="Species abilities: " + " / ".join(gd.ability_name(a) for a in p.abilities))
             self.update_gender_hint(p)
 
     def show_sprite(self, pk):
+        self._mega_photo = None
+        self.mega_caption.config(text="")
+        self.mega_lbl.config(image="", text="")
+        self._editing_egg = bool(pk is not None and not pk.is_empty and pk.is_egg)
         if pk is None or pk.is_empty or pk.is_egg:
             self._sprite_photo = None
             self.sprite_lbl.config(image="", text="Egg" if pk is not None and pk.is_egg else "")
             return
-        png = self.gd.sprite_png(pk.species, pk.is_shiny, pk.gender_symbol == "♀")
+        png = self.gd.sprite_png(pk.species, pk.is_shiny, pk.gender_symbol == "♀", form=pk.form)
         self._sprite_photo = self._photo(png)
         self.sprite_lbl.config(image=self._sprite_photo or "", text="" if png else "(no sprite)")
 
@@ -1182,6 +1232,8 @@ class App(tk.Tk):
             self.ability_hint.config(text="Species abilities: " + " / ".join(gd.ability_name(a) for a in p.abilities))
         self.info_lbl.config(text="Gender %s   OT %s   PID %08X%s" % (
             pk.gender_symbol, pk.ot_name, pk.pid, "   EGG" if pk.is_egg else ""))
+        self._shown_species = pk.species
+        self.preview_sprite()
 
     def show_stats(self, pk):
         p = self.gd.personal_for(pk.species, pk.form)

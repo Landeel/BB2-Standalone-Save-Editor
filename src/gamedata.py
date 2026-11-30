@@ -14,6 +14,9 @@ ITEM_ICON_NARC = "a/0/2/5"  # item icons: (RGCN, RLCN) pairs
 # The hack's new items (639+) use new icon files in item order starting at 1029. That
 # holds through item 823 (checked by eye); later items are skipped rather than guessed.
 NEW_ITEM_FIRST, NEW_ITEM_LAST, NEW_ICON_FIRST = 639, 823, 1029
+VANILLA_FORM_FIRST_BLOCK = 685  # Unown B... (vanilla forms; personal 0x1E is the index)
+FORM_SPRITE_OFFSET = 95       # form sprite block = personal index of the form - 95
+FORM_SPRITE_FIRST_BLOCK = 1127  # first form block (after the last species, 1126)
 SPRITE_NARC = "a/0/0/4"  # battle sprites: 20 files per species (0 front, 1 female front, 18/19 palettes)
 ICON_NARC = "a/0/0/7"    # party icons: 0 = palettes, then 2 files per species from index 8
 
@@ -103,7 +106,8 @@ class GameData:
             try:
                 self._load_code_tables(rom.arm9())
             except Exception:
-                self.tm_moves, self.item_icon_table = {}, []
+                self.tm_moves, self.item_icon_table = getattr(self, "tm_moves", {}), []
+                self.stones = getattr(self, "stones", set())
             try:
                 self.sprite_files = rom.narc(SPRITE_NARC)
                 self.icon_files = rom.narc(ICON_NARC)
@@ -158,6 +162,16 @@ class GameData:
                 if close:
                     tm[it] = by_desc[close[0]]
         self.tm_moves = tm
+        # Mega Stone / Orb / G-Max stone -> species table, (u16 item, u16 species) pairs
+        self.stones = set()  # (item, species) pairs; a stone can serve several species
+        so = arm9.find(struct.pack("<4H", 534, 383, 535, 382))
+        if so >= 0:
+            while so + 4 <= len(arm9):
+                it, sp = struct.unpack_from("<HH", arm9, so)
+                if not (0 < it < len(self.items) and 0 < sp < len(self.species)):
+                    break
+                self.stones.add((it, sp))
+                so += 4
         # item icon table: (u16 gfx, u16 pal) per item, right after the TM table
         off = tm_off + 101 * 2
         off += (-off) % 4
@@ -204,6 +218,35 @@ class GameData:
         self._gfx_cache[key] = png
         return png
 
+    def mega_form(self, species, item):
+        """(form, kind) the held item turns this species into in battle, or None.
+        In this hack Mega, Primal and G-Max forms all have base stats 100 above the
+        normal form; a species' stones map to those forms in item order."""
+        if (item, species) not in self.stones or species >= len(self.personal):
+            return None
+        if sum(1 for i, _ in self.stones if i == item) > 1:  # e.g. Booster Energy: not a form changer
+            return None
+        p = self.personal[species]
+        base = sum(p.base)
+        stones = sorted(i for i, sp in self.stones if sp == species)
+        forms = []
+        for f in range(1, p.form_count):
+            q = self.personal_for(species, f)
+            if q is not None and q is not p and sum(q.base) == base + 100:
+                forms.append(f)
+        k = stones.index(item)
+        if k < len(forms):
+            form = forms[k]
+        else:  # e.g. Pikachu: no +100 form, use its strongest form
+            cands = [(sum(self.personal_for(species, f).base), f) for f in range(1, p.form_count)
+                     if self.personal_for(species, f) is not None]
+            if not cands:
+                return None
+            form = max(cands)[1]
+        name = self.item_name(item)
+        kind = "Gigantamax" if name.endswith(" G") else "Primal" if name.endswith("Orb") else "Mega"
+        return form, kind
+
     # ---------- graphics ----------
     # Sprite/icon "blocks" follow the species list, except that Boundless Black 2 put its
     # new species (internal #710+) after the vanilla extras, 41 blocks further on, and
@@ -219,14 +262,31 @@ class GameData:
     def _sprite_file(self, block):
         return 20 * block + (45 if block >= 751 else 0)
 
-    def sprite_png(self, species, shiny=False, female=False, scale=2):
-        """PNG bytes of the front battle sprite, or None."""
-        key = ("s", species, shiny, female, scale)
+    def _form_block(self, species, form):
+        """Sprite block for an alternate form (Mega, G-Max, regional...), or None.
+        The hack stores form sprites in personal-data order: block = personal index - 95."""
+        if not form or species >= len(self.personal):
+            return None
+        p = self.personal[species]
+        if not p.form_index or form >= p.form_count:
+            return None
+        fs = struct.unpack_from("<H", p.raw, 0x1E)[0]
+        if fs:  # original Black 2 forms (Unown, Castform, Deoxys, Rotom...): block 685 + form-sprite no.
+            b = VANILLA_FORM_FIRST_BLOCK + fs + form - 1
+            return b if b < 751 else None
+        b = p.form_index + form - 1 - FORM_SPRITE_OFFSET
+        if b < FORM_SPRITE_FIRST_BLOCK or self._sprite_file(b) + 19 >= len(self.sprite_files or []):
+            return None
+        return b
+
+    def sprite_png(self, species, shiny=False, female=False, scale=2, form=0):
+        """PNG bytes of the front battle sprite, or None. Falls back to the base form."""
+        key = ("s", species, shiny, female, scale, form)
         if key in self._gfx_cache:
             return self._gfx_cache[key]
         png = None
         try:
-            b = self._gfx_block(species)
+            b = self._form_block(species, form) or self._gfx_block(species)
             if b is not None and self.sprite_files:
                 f = self._sprite_file(b)
                 img = self.sprite_files[f + 1] if female and self.sprite_files[f + 1] else self.sprite_files[f]
