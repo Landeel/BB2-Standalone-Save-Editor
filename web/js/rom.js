@@ -34,6 +34,12 @@
       const [s, e] = this.fat[this.paths[path]];
       return this.read(s, e - s);
     }
+    /** ARM9 overlay n, decompressed. */
+    async overlay(n) {
+      const ovt = await this.read(u32(this.hdr, 0x50) + n * 32, 32), fid = u32(ovt, 0x18);
+      const [s, e] = this.fat[fid], data = await this.read(s, e - s);
+      return blzDecompress(data) || data;
+    }
     async arm9() {
       const off = u32(this.hdr, 0x20), size = u32(this.hdr, 0x2c);
       const data = await this.read(off, size);

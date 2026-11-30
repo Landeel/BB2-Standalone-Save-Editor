@@ -78,6 +78,7 @@
     if (bundle && bundle.version === BB2.BUNDLE_VERSION) {
       try { useBundle(bundle); return true; } catch (e) { console.warn(e); }
     }
+    if (bundle) S.romOutdated = true;  // stored by an older version that kept less of the ROM
     return false;
   }
   function useBundle(bundle) {
@@ -272,7 +273,7 @@
     const itemIcon = (id) => (id ? gd.itemIcon(id) : null);
     C.species = new BB2.Combo($("f-species"), L.species, { name: "Species", showId: true, onChange: previewSprite, icon: (id) => gd.icon(id) });
     C.nature = new BB2.Combo($("f-nature"), L.natures, { name: "Nature", onChange: showStatsFromForm });
-    C.ability = new BB2.Combo($("f-ability"), L.abilities, { name: "Ability", unknown: (id) => gd.abilityName(id) });
+    C.ability = new BB2.Combo($("f-ability"), L.abilities, { name: "Ability", unknown: (id) => gd.abilityName(id), onChange: syncHiddenFlag });
     C.item = new BB2.Combo($("f-item"), L.items, { name: "Held item", icon: itemIcon, onChange: previewSprite, unknown: (id) => gd.itemLabel(id) });
     C.ball = new BB2.Combo($("f-ball"), L.balls, { name: "Ball", icon: (id) => itemIcon([0, ...Array.from({ length: 16 }, (_, i) => i + 1), 492, 493, 494, 495, 496, 497, 498, 499, 576][id]) });
     const mv = $("moves");
@@ -394,19 +395,49 @@
       if (mu) $("megaSprite").src = mu; else $("megaSprite").removeAttribute("src");
     } else { $("megaCaption").textContent = ""; $("megaBox").hidden = true; }
     const p = gd.personalFor(species, 0);
-    if (p) {
-      $("abilityHint").textContent = "Species abilities: " + p.abilities.map((a) => gd.abilityName(a)).join(" / ");
-      $("genderHint").textContent = { 0: "This species is always male.", 254: "This species is always female.", 255: "This species is genderless." }[p.gender] || "";
-    }
+    if (p) $("genderHint").textContent = { 0: "This species is always male.", 254: "This species is always female.", 255: "This species is genderless." }[p.gender] || "";
+    updateLegal(species, form);
     showStatsFromForm();
+  }
+
+  /* ---------------- legal moves / abilities ---------------- */
+  function updateLegal(species, form) {
+    const key = species + "," + form;
+    if (key !== S.legalKey) {
+      S.legalKey = key;
+      S.legalMoves = S.gd.learnable(species, form);
+      S.combos.moves.forEach((c) => c.setPreferred(S.legalMoves));
+      S.legalAbils = S.gd.legalAbilities(species, form);
+      S.combos.ability.setPreferred(new Map(S.legalAbils));
+    }
+    for (let i = 0; i < 4; i++) updatePPMax(i);
+    updateAbilityHint();
+  }
+  function updateAbilityHint() {
+    const ab = S.legalAbils || [], el = $("abilityHint");
+    if (!ab.length) { el.textContent = ""; return; }
+    const names = ab.map(([a, lab]) => S.gd.abilityName(a) + (lab.startsWith("Hidden") ? " (hidden)" : "")).join(" / ");
+    const cur = S.combos.ability.tryGet();
+    const bad = cur !== null && !ab.some(([a]) => a === cur);
+    el.textContent = (bad ? "⚠ Not one of its normal abilities: " : "Normal abilities: ") + names;
+    el.className = "hint span3 " + (bad ? "legal-warn" : "legal-ok");
+  }
+  function syncHiddenFlag() {
+    const cur = S.combos.ability.tryGet(), hit = (S.legalAbils || []).find(([a]) => a === cur);
+    if (hit) $("f-hidden").checked = hit[1].startsWith("Hidden");
+    updateAbilityHint();
   }
 
   function ppMaxFor(i, move) { return S.gd.maxPP(move, move === S.shownMoves[i] ? S.editingPPUps[i] : 0); }
   function updatePPMax(i) {
     const m = S.combos.moves[i].tryGet();
     if (m === null) { S.ppMax[i].textContent = ""; return; }
-    const mx = ppMaxFor(i, m);
-    S.ppMax[i].textContent = m ? "/ " + mx : "";
+    const mx = ppMaxFor(i, m), legal = S.legalMoves, el = S.ppMax[i];
+    el.className = "ppmax";
+    if (!m) el.textContent = "";
+    else if (!legal) el.textContent = "/ " + mx;
+    else if (legal.has(m)) { el.textContent = `/ ${mx}  ✓ ${legal.get(m)}`; el.classList.add("legal-ok"); }
+    else { el.textContent = `/ ${mx}  ⚠ not normally learnable`; el.classList.add("legal-warn"); }
     S.ppInputs[i].max = Math.max(mx, 0);
   }
   function onMoveChanged(i) {
@@ -936,7 +967,9 @@
     $("saveCard").classList.add("disabled");
     status("Checking for a stored ROM…");
     if (!(await loadCachedRom())) {
-      $("romState").textContent = "No ROM yet. Choose your Boundless Black 2 .nds file (or drop it on the page).";
+      $("romState").textContent = S.romOutdated
+        ? "The editor was updated and needs to read your ROM once more (for move learnsets). Choose your .nds file again."
+        : "No ROM yet. Choose your Boundless Black 2 .nds file (or drop it on the page).";
       status("Choose your ROM to begin.");
     }
   }

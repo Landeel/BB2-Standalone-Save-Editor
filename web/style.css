@@ -167,6 +167,12 @@ table.stats .st { width: 50px; text-align: right; color: var(--fg); font-variant
 .combo li small { margin-left: auto; color: var(--muted); }
 .combo li.act { background: var(--sel); color: var(--fg); }
 .combo li.more { color: var(--muted); cursor: default; font-size: 12px; }
+.combo li.legal { color: var(--ok); background: rgba(143, 227, 166, .07); }
+.combo li.legal small { color: #6fbf88; }
+.combo li.legal.act { background: #1f4a3a; color: #c8f5d5; }
+.combo li.divider { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; cursor: default; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 6px; }
+.legal-ok { color: var(--ok); }
+.legal-warn { color: var(--warn); }
 .combo.bad input { border-color: var(--bad); }
 
 /* bag */

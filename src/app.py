@@ -91,11 +91,17 @@ def natural_key(s):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s.lower())]
 
 
+LEGAL_MARK = "✓ "
+DIVIDER = "─────────── all others ───────────"
+
+
 class SearchCombo(ttk.Combobox):
-    """Combobox over 'Name (id)' entries. Typing filters the dropdown list."""
+    """Combobox over 'Name (id)' entries. Typing filters the dropdown list.
+    set_preferred() puts the entries that are normal for this Pokemon at the top, highlighted."""
 
     def __init__(self, master, entries, width=24):
-        super().__init__(master, width=width)
+        super().__init__(master, width=width, postcommand=self._color_rows)
+        self.base = entries
         self.all = entries
         self.lookup = {}
         for e in entries:
@@ -103,12 +109,58 @@ class SearchCombo(ttk.Combobox):
             self.lookup.setdefault(name, e)
         self["values"] = entries
         self.bind("<KeyRelease>", self._filter)
+        self.bind("<<ComboboxSelected>>", self._on_pick, add="+")
+
+    def set_preferred(self, notes):
+        """notes: {id: 'TM26' / 'Lv 12' / ...}. Those entries go first, marked and coloured."""
+        top = []
+        rest = []
+        for e in self.base:
+            m = ID_RE.search(e)
+            i = int(m.group(1)) if m else None
+            if i in notes and i != 0:
+                name = ID_RE.sub("", e).strip()
+                top.append("%s%s · %s (%d)" % (LEGAL_MARK, name, notes[i], i))
+            else:
+                rest.append(e)
+        self.all = top + ([DIVIDER] if top else []) + rest
+        self["values"] = self.all
+
+    def _color_rows(self):
+        self.after(1, self._paint)  # Tk refills the list after postcommand, so paint just after
+
+    def _paint(self):
+        try:
+            lb = "%s.f.l" % self.tk.call("ttk::combobox::PopdownWindow", self)
+            for k, v in enumerate(self.tk.splitlist(self.tk.call(lb, "get", 0, "end"))):
+                if v.startswith(LEGAL_MARK):
+                    self.tk.call(lb, "itemconfigure", k, "-background", "#dff3e3", "-foreground", "#0b5d1e")
+                elif v == DIVIDER:
+                    self.tk.call(lb, "itemconfigure", k, "-foreground", "#888888")
+            if self.all and self.all[0].startswith(LEGAL_MARK) and not self.get().startswith(LEGAL_MARK):
+                m = ID_RE.search(self.get())
+                cur = int(m.group(1)) if m else None
+                if not any(e.startswith(LEGAL_MARK) and e.endswith("(%s)" % cur) for e in self.all):
+                    # the current value isn't a normal one: open at the top so those show first
+                    self.tk.call(lb, "yview", 0)
+        except tk.TclError:
+            pass
+
+    def _on_pick(self, event=None):
+        text = self.get()
+        if text == DIVIDER:
+            self.set("")
+        elif text.startswith(LEGAL_MARK):  # show the plain 'Name (id)' once picked
+            m = ID_RE.search(text)
+            if m:
+                name = text[len(LEGAL_MARK):].split(" · ")[0]
+                self.set(labelled(name, int(m.group(1))))
 
     def _filter(self, event):
         if event.keysym in ("Up", "Down", "Return", "Tab", "Escape"):
             return
         text = self.get().strip().lower()
-        self["values"] = [e for e in self.all if text in e.lower()] if text else self.all
+        self["values"] = [e for e in self.all if text in e.lower() and e != DIVIDER] if text else self.all
 
     def get_id(self):
         text = self.get().strip()
@@ -622,6 +674,9 @@ class App(tk.Tk):
         self.w_nature = row("Nature", SearchCombo(f, self.nature_entries, 14), 2)
         r += 1
         self.w_ability = row("Ability", SearchCombo(f, self.ability_entries))
+        for ev in ("<<ComboboxSelected>>", "<FocusOut>", "<Return>"):
+            self.w_ability.bind(ev, lambda e: self.update_ability_hint(), add="+")
+        self.w_ability.bind("<<ComboboxSelected>>", lambda e: self.sync_hidden_flag(), add="+")
         self.v_hidden = tk.BooleanVar()
         row("", ttk.Checkbutton(f, text="Hidden ability flag", variable=self.v_hidden), 2)
         r += 1
@@ -1049,8 +1104,49 @@ class App(tk.Tk):
             self.mega_lbl.config(image="", text="")
         p = gd.personal_for(species, 0)
         if p:
-            self.ability_hint.config(text="Species abilities: " + " / ".join(gd.ability_name(a) for a in p.abilities))
             self.update_gender_hint(p)
+        self.update_legal(species, form)
+
+    # ---------------- legal moves / abilities ----------------
+    def update_legal(self, species, form):
+        """Put the moves and abilities this species/form normally has at the top of the lists."""
+        key = (species, form)
+        if key != getattr(self, "_legal_key", None):
+            self._legal_key = key
+            self.legal_moves = self.gd.learnable(species, form)
+            for c in self.w_moves:
+                c.set_preferred(self.legal_moves)
+            self.legal_abils = self.gd.legal_abilities(species, form)
+            self.w_ability.set_preferred({a: lab for a, lab in self.legal_abils})
+        for i in range(4):
+            self.update_pp_max(i)
+        self.update_ability_hint()
+
+    def sync_hidden_flag(self):
+        """Picking the species' hidden ability ticks the flag; picking a regular one clears it."""
+        try:
+            cur = self.w_ability.get_id()
+        except ValueError:
+            return
+        labs = [lab for a, lab in getattr(self, "legal_abils", []) if a == cur]
+        if labs:
+            self.v_hidden.set(labs[0].startswith("Hidden"))
+
+    def update_ability_hint(self):
+        abils = getattr(self, "legal_abils", [])
+        if not abils:
+            self.ability_hint.config(text="")
+            return
+        names = " / ".join(self.gd.ability_name(a) + (" (hidden)" if lab.startswith("Hidden") else "")
+                           for a, lab in abils)
+        try:
+            cur = self.w_ability.get_id()
+        except ValueError:
+            cur = None
+        if cur is not None and all(cur != a for a, _ in abils):
+            self.ability_hint.config(text="⚠ Not one of its normal abilities: " + names, foreground="#b35c00")
+        else:
+            self.ability_hint.config(text="Normal abilities: " + names, foreground="#2e7d32")
 
     def show_sprite(self, pk):
         self._mega_photo = None
@@ -1425,8 +1521,6 @@ class App(tk.Tk):
         self.show_stats(pk)
         self.w_hp_preset.set("")
         self.update_hp_label()
-        if p:
-            self.ability_hint.config(text="Species abilities: " + " / ".join(gd.ability_name(a) for a in p.abilities))
         self.info_lbl.config(text="Gender %s   OT %s   PID %08X%s" % (
             pk.gender_symbol, pk.ot_name, pk.pid, "   EGG" if pk.is_egg else ""))
         self._shown_species = pk.species
@@ -1477,7 +1571,15 @@ class App(tk.Tk):
             self.pp_max_lbls[i].config(text="")
             return
         mx = self._pp_max_for(i, m)
-        self.pp_max_lbls[i].config(text="/ %d" % mx if m else "")
+        legal = getattr(self, "legal_moves", None)
+        if not m:
+            self.pp_max_lbls[i].config(text="")
+        elif legal is None:
+            self.pp_max_lbls[i].config(text="/ %d" % mx)
+        elif m in legal:
+            self.pp_max_lbls[i].config(text="/ %d   ✓ %s" % (mx, legal[m]), foreground="#2e7d32")
+        else:
+            self.pp_max_lbls[i].config(text="/ %d   ⚠ not normally learnable" % mx, foreground="#b35c00")
         self.w_pp[i].config(to=max(mx, 0))
 
     def on_move_changed(self, i):

@@ -21,7 +21,15 @@
       this.list.hidden = true;
       el.appendChild(this.list);
       host.replaceChildren(el);
-      this.input.addEventListener("focus", () => { this.input.select(); this.open(""); });
+      this.input.addEventListener("focus", () => { this.input.select(); this.open(""); this.justFocused = true; });
+      this.input.addEventListener("mouseup", (e) => {
+        // the mouse-up of the click that focused the box would drop the selection: keep it,
+        // so typing replaces the old value
+        if (this.justFocused) { e.preventDefault(); this.input.select(); }
+        else if (this.list.hidden) this.open("");
+        this.justFocused = false;
+      });
+      this.input.addEventListener("keydown", () => (this.justFocused = false));
       this.input.addEventListener("input", () => this.open(this.input.value));
       this.input.addEventListener("keydown", (e) => this._key(e));
       this.input.addEventListener("blur", () => setTimeout(() => this._commitText(), 120));
@@ -35,17 +43,33 @@
       let rows = t ? this.entries.filter((e) => e.label.toLowerCase().includes(t) || String(e.id) === t) : this.entries;
       // exact and prefix matches first when searching (stable sort keeps list order otherwise)
       if (t) rows = rows.map((e, i) => [rank(e.label, t), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((r) => r[2]);
+      const pref = this.pref;
+      let nTop = 0;
+      if (pref && pref.size) {  // this Pokémon's normal entries first
+        const top = rows.filter((e) => pref.has(e.id) && e.id !== 0);
+        nTop = top.length;
+        rows = top.concat(rows.filter((e) => !(pref.has(e.id) && e.id !== 0)));
+      }
       const total = rows.length;
-      rows = rows.slice(0, MAX_ROWS);
-      this.list.replaceChildren(...rows.map((e) => {
+      rows = rows.slice(0, Math.max(MAX_ROWS, nTop + 40));
+      const lis = rows.map((e, k) => {
         const li = document.createElement("li");
         li.dataset.id = e.id;
         if (this.opts.icon) { const im = document.createElement("img"); im.alt = ""; const u = this.opts.icon(e.id); if (u) im.src = u; li.appendChild(im); }
+        if (k < nTop) { li.classList.add("legal"); li.appendChild(document.createTextNode("✓ ")); }
         li.appendChild(document.createTextNode(e.label));
-        if (this.opts.showId) { const s = document.createElement("small"); s.textContent = "#" + e.id; li.appendChild(s); }
+        if (k < nTop) { const s = document.createElement("small"); s.textContent = pref.get(e.id); li.appendChild(s); }
+        else if (this.opts.showId) { const s = document.createElement("small"); s.textContent = "#" + e.id; li.appendChild(s); }
         if (this.sel && e.id === this.sel.id) li.classList.add("act");
         return li;
-      }));
+      });
+      if (nTop && nTop < rows.length) {
+        const div = document.createElement("li");
+        div.className = "divider"; div.textContent = "All others";
+        lis.splice(nTop, 0, div);
+      }
+      this.list.replaceChildren(...lis);
+      if (nTop && this.sel && !pref.has(this.sel.id)) this.list.scrollTop = 0;
       if (total > rows.length) {
         const li = document.createElement("li"); li.className = "more";
         li.textContent = `${total - rows.length} more… keep typing to narrow it down`;
@@ -53,8 +77,10 @@
       }
       this.active = this.list.querySelector("li.act") || null;
       this.list.hidden = false;
-      if (this.active) this.active.scrollIntoView({ block: "nearest" });
+      if (this.active && (!nTop || pref.has(this.sel.id))) this.active.scrollIntoView({ block: "nearest" });
     }
+    /** notes: Map id -> 'TM26' / 'Lv 12' / ... for the entries normal for this Pokémon (or null). */
+    setPreferred(notes) { this.pref = notes; }
     close() { this.list.hidden = true; }
     _key(e) {
       const items = [...this.list.querySelectorAll("li[data-id]")];

@@ -7,12 +7,16 @@
 
   const TEXT_NARC = "a/0/0/2";
   const TXT = { species: 90, moves: 403, abilities: 374, items: 64, natures: 27, itemDesc: 63, moveDesc: 402 };
-  const NARCS = { personal: "a/0/1/6", moves: "a/0/2/1", itemData: "a/0/2/4", itemIcons: "a/0/2/5", sprites: "a/0/0/4", icons: "a/0/0/7" };
+  const NARCS = { personal: "a/0/1/6", moves: "a/0/2/1", itemData: "a/0/2/4", itemIcons: "a/0/2/5", sprites: "a/0/0/4", icons: "a/0/0/7",
+    levelup: "a/0/1/8", evos: "a/0/1/9", eggs: "a/1/2/4" };
+  const TUTOR_OVERLAY = 36;
+  // Personal 0x28: bits 0-94 TM01-TM95, 95-100 HM01-HM06. TM96+ that teach tutor moves follow the tutor bits.
+  const SPECIAL_TUTORS = ["Grass Pledge", "Fire Pledge", "Water Pledge", "Frenzy Plant", "Blast Burn", "Hydro Cannon", "Draco Meteor"];
   const ITEM_POCKET_MAP = { 0: 0, 1: 3, 2: 2, 3: 4, 4: 1 };  // ROM pocket id -> POCKETS index
   const NEW_ITEM_FIRST = 639, NEW_ITEM_LAST = 823, NEW_ICON_FIRST = 1029;
   const VANILLA_FORM_FIRST_BLOCK = 685, FORM_SPRITE_OFFSET = 95, FORM_SPRITE_FIRST_BLOCK = 1127;
   const BALL_ITEM_IDS = [0, ...Array.from({ length: 16 }, (_, i) => i + 1), ...Array.from({ length: 8 }, (_, i) => 492 + i), 576];
-  const BUNDLE_VERSION = 1;
+  const BUNDLE_VERSION = 2;  // 2: learnsets, egg moves, evolutions, tutor table
 
   /** Read the needed files out of the ROM. progress(fraction, text) is optional. */
   async function extractRom(blob, progress = () => {}) {
@@ -29,6 +33,7 @@
     }
     progress(0.9, "Reading game code…");
     bundle.arm9 = await rom.arm9();
+    try { bundle.tutorOverlay = await rom.overlay(TUTOR_OVERLAY); } catch (e) { bundle.tutorOverlay = new Uint8Array(0); }
     const sp = parseGen5Text(bundle.texts.species);
     if (sp.length < 900) throw new Error("This looks like a normal Black 2 ROM, not Boundless Black 2 (it has only " + sp.length + " species).");
     progress(1, "Done");
@@ -96,6 +101,7 @@
       this.iconPals = parseNclr(this.iconFiles[0]);
       this.tmMoves = new Map(); this.stones = []; this.itemIconTable = [];
       try { this._loadCodeTables(bundle.arm9); } catch (e) { console.warn("code tables", e); }
+      try { this._loadLearnsets(bundle); } catch (e) { console.warn("learnsets", e); this.levelup = []; this.evos = []; this.eggs = []; this.tutorGroups = [[], [], [], []]; }
       this.balls = BALL_ITEM_IDS.map((i) => (i ? this.itemName(i) : "(none)"));
       this.cache = new Map();
     }
@@ -147,6 +153,98 @@
       off += (4 - (off % 4)) % 4;
       if (!(u16(arm9, off + 4) === 2 && u16(arm9, off + 6) === 3)) off = BB2.indexOf(arm9, BB2.packU16(2, 3, 4, 5, 6, 7)) - 4;
       for (let i = 0; i < NEW_ITEM_FIRST; i++) this.itemIconTable.push([u16(arm9, off + 4 * i), u16(arm9, off + 4 * i + 2)]);
+    }
+
+    /* ---- learnsets ---- */
+    _loadLearnsets(bundle) {
+      this.levelup = parseNarc(bundle.narcs.levelup).map((d) => {
+        const out = [];
+        for (let k = 0; k + 3 < d.length; k += 4) { const mv = u16(d, k); if (mv === 0xffff) break; out.push([mv, u16(d, k + 2)]); }
+        return out;
+      });
+      this.evos = parseNarc(bundle.narcs.evos).map((d) => Array.from({ length: Math.floor(d.length / 6) }, (_, k) => [u16(d, k * 6), u16(d, k * 6 + 2), u16(d, k * 6 + 4)]));
+      this.eggs = parseNarc(bundle.narcs.eggs).map((d) => {
+        const n = d.length >= 2 ? u16(d, 0) : 0;
+        return n && d.length >= 2 + 2 * n ? Array.from({ length: n }, (_, k) => u16(d, 2 + 2 * k)) : [];
+      });
+      this.tutorGroups = GameData.findTutorGroups(bundle.tutorOverlay || new Uint8Array(0), this.moves);
+    }
+    /** Tutor moves in personal-bit order [Driftveil 15, Lentimas 17, Humilau 13, Nacrene 15];
+        the overlay lists Humilau, Driftveil, Nacrene, Lentimas in 12-byte entries. */
+    static findTutorGroups(ov, moves) {
+      const bug = moves.indexOf("Bug Bite"), covet = moves.indexOf("Covet");
+      let j = BB2.indexOf(ov, BB2.packU16(bug));
+      while (j >= 0) {
+        if (u16(ov, j + 12) === covet && j >= 13 * 12) {
+          const base = j - 13 * 12, t = Array.from({ length: 60 }, (_, k) => u16(ov, base + k * 12));
+          return [t.slice(13, 28), t.slice(43, 60), t.slice(0, 13), t.slice(28, 43)];
+        }
+        j = BB2.indexOf(ov, BB2.packU16(bug), j + 1);
+      }
+      return [[], [], [], []];
+    }
+    personalIndex(species, form = 0) {
+      const p = this.personal[species];
+      return p && form && p.formIndex && form < p.formCount ? p.formIndex + form - 1 : species;
+    }
+    _ownSources(species, form) {
+      const out = [], pi = this.personalIndex(species, form);
+      for (const [mv, lv] of this.levelup[pi] || []) out.push([mv, "Lv " + Math.max(1, lv)]);
+      const p = this.personal[pi];
+      if (!p) return out;
+      if (!this._tmlab) { this._tmlab = new Map(); for (const [it, m] of this.tmMoves) this._tmlab.set(this.items[it], m); }
+      const raw = p.raw, tml = this._tmlab;
+      for (let i = 0; i < 101; i++) {
+        if (!((raw[0x28 + (i >> 3)] >> (i & 7)) & 1)) continue;
+        const lab = i < 95 ? "TM" + String(i + 1).padStart(2, "0") : "HM" + String(i - 94).padStart(2, "0");
+        if (tml.has(lab)) out.push([tml.get(lab), lab]);
+      }
+      const tutorTM = new Map();
+      for (const [lab, m] of tml) if (lab.startsWith("TM") && parseInt(lab.slice(2), 10) > 95) tutorTM.set(m, lab);
+      this.tutorGroups.forEach((group, gi) => {
+        const w = BB2.u32(raw, 0x3c + gi * 4);
+        group.forEach((m, k) => { if ((w >>> k) & 1) out.push([m, tutorTM.get(m) || "Tutor"]); });
+      });
+      SPECIAL_TUTORS.forEach((name, k) => { const m = this.moves.indexOf(name); if ((raw[0x38] >> k) & 1 && m > 0) out.push([m, "Tutor"]); });
+      return out;
+    }
+    /** Pre-evolutions, nearest first. */
+    prevos(species) {
+      if (!this._prevo) {
+        this._prevo = new Map();
+        this.evos.forEach((evs, s) => evs.forEach(([method, , target]) => { if (method && target && target !== s && !this._prevo.has(target)) this._prevo.set(target, s); }));
+      }
+      const out = [];
+      let s = species;
+      while (this._prevo.has(s) && out.length < 4) { s = this._prevo.get(s); out.push(s); }
+      return out;
+    }
+    /** Map move -> note for moves this Pokémon can normally have. */
+    learnable(species, form = 0) {
+      const key = `learn${species},${form}`;
+      if (this.cache.has(key)) return this.cache.get(key);
+      const notes = new Map();
+      const add = (mv, note) => {
+        if (!mv || mv >= this.moves.length) return;
+        if (!notes.has(mv)) notes.set(mv, []);
+        if (!notes.get(mv).includes(note)) notes.get(mv).push(note);
+      };
+      for (const [mv, note] of this._ownSources(species, form)) add(mv, note);
+      const chain = this.prevos(species);
+      for (const pre of chain) for (const [mv, note] of this._ownSources(pre, 0)) if (note.startsWith("Lv")) add(mv, `${note} (as ${this.speciesName(pre)})`);
+      const root = chain.length ? chain[chain.length - 1] : species;
+      for (const mv of this.eggs[root] || []) add(mv, "Egg");
+      const out = new Map([...notes].map(([mv, v]) => [mv, v.slice(0, 2).join(" · ")]));
+      this.cache.set(key, out);
+      return out;
+    }
+    /** [[ability, 'Ability 1' | 'Ability 2' | 'Hidden ability']] */
+    legalAbilities(species, form = 0) {
+      const p = this.personalFor(species, form);
+      if (!p) return [];
+      const out = [];
+      p.abilities.forEach((a, k) => { if (a && !out.some(([x]) => x === a)) out.push([a, ["Ability 1", "Ability 2", "Hidden ability"][k]]); });
+      return out;
     }
 
     _name(t, i) { return i >= 0 && i < t.length && t[i] ? t[i] : "#" + i; }

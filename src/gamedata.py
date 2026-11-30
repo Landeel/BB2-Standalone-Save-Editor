@@ -12,6 +12,14 @@ MOVES_NARC = "a/0/2/1"
 TXT_ITEM_DESC, TXT_MOVE_DESC = 63, 402
 ITEM_ICON_NARC = "a/0/2/5"  # item icons: (RGCN, RLCN) pairs
 ITEM_DATA_NARC = "a/0/2/4"  # 36-byte item records
+LEVELUP_NARC = "a/0/1/8"    # per personal index: (u16 move, u16 level) ... ffff ffff
+EVO_NARC = "a/0/1/9"        # per species: 7 x (u16 method, u16 param, u16 target)
+EGG_NARC = "a/1/2/4"        # per species: u16 count, u16 moves
+TUTOR_OVERLAY = 36          # move tutor table: 12-byte entries, Humilau/Driftveil/Nacrene/Lentimas
+# Personal data 0x28: 101 TM/HM bits. In this hack bits 0-94 are TM01-TM95 and 95-100 HM01-HM06.
+# TM96-TM119 and HM07 have no bits; the ones that teach tutor moves follow the tutor bits.
+SPECIAL_TUTORS = ["Grass Pledge", "Fire Pledge", "Water Pledge", "Frenzy Plant", "Blast Burn",
+                  "Hydro Cannon", "Draco Meteor"]  # personal 0x38 bits
 ITEM_POCKET_MAP = {0: 0, 1: 3, 2: 2, 3: 4, 4: 1}  # ROM pocket id -> save5.POCKETS index
 # The hack's new items (639+) use new icon files in item order starting at 1029. That
 # holds through item 823 (checked by eye); later items are skipped rather than guessed.
@@ -107,6 +115,10 @@ class GameData:
             except Exception:
                 self.item_pocket = []
             try:
+                self._load_learnsets(rom)
+            except Exception:
+                self.levelup, self.evos, self.egg, self.tutor_groups = [], [], [], [[], [], [], []]
+            try:
                 self.item_icon_files = rom.narc(ITEM_ICON_NARC)
             except Exception:
                 self.item_icon_files = None
@@ -186,6 +198,129 @@ class GameData:
             off = arm9.find(struct.pack("<6H", 2, 3, 4, 5, 6, 7)) - 4
         n = NEW_ITEM_FIRST
         self.item_icon_table = [struct.unpack_from("<2H", arm9, off + 4 * i) for i in range(n)]
+
+    # ---------- learnsets ----------
+    def _load_learnsets(self, rom):
+        self.levelup = []
+        for d in rom.narc(LEVELUP_NARC):
+            out = []
+            for k in range(0, len(d) - 3, 4):
+                mv, lv = struct.unpack_from("<HH", d, k)
+                if mv == 0xFFFF:
+                    break
+                out.append((mv, lv))
+            self.levelup.append(out)
+        self.evos = [[struct.unpack_from("<3H", d, k * 6) for k in range(len(d) // 6)] for d in rom.narc(EVO_NARC)]
+        self.egg = []
+        for d in rom.narc(EGG_NARC):
+            n = struct.unpack_from("<H", d, 0)[0] if len(d) >= 2 else 0
+            self.egg.append(list(struct.unpack_from("<%dH" % n, d, 2)) if n and len(d) >= 2 + 2 * n else [])
+        self.tutor_groups = self.find_tutor_groups(rom.overlay(TUTOR_OVERLAY), self.moves)
+
+    @staticmethod
+    def find_tutor_groups(ov, moves):
+        """Tutor moves in personal-bit order: [Driftveil 15, Lentimas 17, Humilau 13, Nacrene 15].
+        The overlay table lists Humilau, Driftveil, Nacrene, Lentimas (12-byte entries, move first)."""
+        mv = {n: i for i, n in reversed(list(enumerate(moves)))}
+        pat = struct.pack("<H", mv["Bug Bite"])
+        j = ov.find(pat)
+        while j >= 0:
+            if struct.unpack_from("<H", ov, j + 12)[0] == mv["Covet"] and j >= 13 * 12:
+                base = j - 13 * 12
+                t = [struct.unpack_from("<H", ov, base + k * 12)[0] for k in range(60)]
+                return [t[13:28], t[43:60], t[0:13], t[28:43]]
+            j = ov.find(pat, j + 1)
+        return [[], [], [], []]
+
+    def personal_index(self, species, form=0):
+        p = self.personal[species] if species < len(self.personal) else None
+        if p and form and p.form_index and form < p.form_count:
+            return p.form_index + form - 1
+        return species
+
+    def _tm_label_moves(self):
+        if not hasattr(self, "_tmlab"):
+            self._tmlab = {self.items[it]: m for it, m in self.tm_moves.items()}
+        return self._tmlab
+
+    def _own_sources(self, species, form):
+        """[(move, note)] a species/form learns itself: level-up, TM/HM, tutors."""
+        out = []
+        pi = self.personal_index(species, form)
+        for mv, lv in (self.levelup[pi] if pi < len(self.levelup) else []):
+            out.append((mv, "Lv %d" % lv if lv > 1 else "Lv 1"))
+        p = self.personal[pi] if pi < len(self.personal) else None
+        if p is None:
+            return out
+        raw, tml = p.raw, self._tm_label_moves()
+        for i in range(101):
+            if raw[0x28 + i // 8] >> (i % 8) & 1:
+                lab = "TM%02d" % (i + 1) if i < 95 else "HM%02d" % (i - 94)
+                if lab in tml:
+                    out.append((tml[lab], lab))
+        tutor_tm = {m: lab for lab, m in tml.items() if lab.startswith("TM") and int(lab[2:]) > 95}
+        for gi, group in enumerate(self.tutor_groups):
+            w = struct.unpack_from("<I", raw, 0x3C + gi * 4)[0]
+            for k, m in enumerate(group):
+                if w >> k & 1:
+                    out.append((m, tutor_tm.get(m, "Tutor")))
+        mvidx = {n: i for i, n in reversed(list(enumerate(self.moves)))}
+        for k, name in enumerate(SPECIAL_TUTORS):
+            if raw[0x38] >> k & 1 and name in mvidx:
+                out.append((mvidx[name], "Tutor"))
+        return out
+
+    def prevos(self, species):
+        """Pre-evolutions, nearest first (e.g. Raichu -> [Pikachu, Pichu])."""
+        if not hasattr(self, "_prevo"):
+            self._prevo = {}
+            for s, evs in enumerate(self.evos):
+                for method, _, target in evs:
+                    if method and target and target not in self._prevo and target != s:
+                        self._prevo[target] = s
+        out, s = [], species
+        while s in self._prevo and len(out) < 4:
+            s = self._prevo[s]
+            out.append(s)
+        return out
+
+    def learnable(self, species, form=0):
+        """{move: note} for moves this Pokemon can normally have: level-up, TM/HM, tutors,
+        egg moves, and what its pre-evolutions learn."""
+        key = ("learn", species, form)
+        if key in self._gfx_cache:
+            return self._gfx_cache[key]
+        notes = {}
+
+        def add(mv, note):
+            if mv and mv < len(self.moves):
+                notes.setdefault(mv, [])
+                if note not in notes[mv]:
+                    notes[mv].append(note)
+        for mv, note in self._own_sources(species, form):
+            add(mv, note)
+        chain = self.prevos(species)
+        for pre in chain:
+            for mv, note in self._own_sources(pre, 0):
+                if note.startswith("Lv"):
+                    add(mv, "%s (as %s)" % (note, self.species_name(pre)))
+        root = chain[-1] if chain else species
+        for mv in (self.egg[root] if root < len(self.egg) else []):
+            add(mv, "Egg")
+        out = {mv: " · ".join(v[:2]) for mv, v in notes.items()}
+        self._gfx_cache[key] = out
+        return out
+
+    def legal_abilities(self, species, form=0):
+        """[(ability, 'Ability 1' / 'Ability 2' / 'Hidden ability')] for this species/form."""
+        p = self.personal_for(species, form)
+        if p is None:
+            return []
+        out = []
+        for a, lab in zip(p.abilities, ("Ability 1", "Ability 2", "Hidden ability")):
+            if a and all(a != x for x, _ in out):
+                out.append((a, lab))
+        return out
 
     def item_label(self, i):
         """Item name, with the move for TMs/HMs (e.g. 'TM21 Frustration')."""

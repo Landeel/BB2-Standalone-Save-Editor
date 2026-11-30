@@ -51,6 +51,15 @@ class NDSRom:
         data = self._read(off, size)
         return blz_decompress(data) or data
 
+    def overlay(self, n):
+        """ARM9 overlay n, decompressed."""
+        hdr = self._read(0, 0x200)
+        off, size = struct.unpack_from("<II", hdr, 0x50)
+        fid = struct.unpack_from("<I", self._read(off + n * 32, 32), 0x18)[0]
+        start, end = self.fat[fid]
+        data = self._read(start, end - start)
+        return blz_decompress(data) or data
+
     def close(self):
         self.f.close()
 
