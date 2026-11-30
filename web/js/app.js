@@ -1,0 +1,945 @@
+"use strict";
+/* BB2 Save Editor (web) — UI. Mirrors the behaviour of the desktop app.py. */
+(function () {
+  const { PK5, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX, expForLevel, levelForExp, esc } = BB2;
+  const $ = (id) => document.getElementById(id);
+  const VERSION = window.BB2_VERSION || "dev";
+  const ROM_KEY = "rom-bundle";
+
+  const STAT_LABELS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"];  // display order
+  const DISPLAY_TO_STORE = [0, 1, 2, 4, 5, 3];
+  const GENDERS = ["Male ♂", "Female ♀", "Genderless"];
+  // Boundless Black 2 level caps by badge count: [cap, battle that raises it]
+  const LEVEL_CAPS = [[15, "Cheren"], [21, "Roxie"], [28, "Burgh"], [34, "Elesa"], [38, "Clay"],
+    [45, "Skyla"], [53, "Drayden"], [58, "Marlon"], [74, "Iris"]];
+  const HP_TYPES = ["Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost", "Steel",
+    "Fire", "Water", "Grass", "Electric", "Psychic", "Ice", "Dragon", "Dark"];
+
+  function hiddenPower(ivs) {  // ivs in store order -> [type, power]
+    let t = 0, p = 0;
+    ivs.forEach((iv, i) => { t += (iv & 1) << i; p += ((iv >> 1) & 1) << i; });
+    return [Math.floor((t * 15) / 63), Math.floor((p * 40) / 63) + 30];
+  }
+  const HP_SPREADS = (() => {  // per type: the 30/31 spread with the most 31s; ties keep SpA, Spe, HP, SpD, Def, Atk
+    const prio = [4, 3, 0, 5, 2, 1], best = {};
+    for (let mask = 0; mask < 64; mask++) {
+      const ivs = [0, 1, 2, 3, 4, 5].map((i) => ((mask >> i) & 1 ? 31 : 30));
+      const [t] = hiddenPower(ivs), key = [ivs.reduce((a, b) => a + b), ...prio.map((i) => ivs[i])];
+      if (!best[t] || BB2.cmpKeys(key, best[t][0]) > 0) best[t] = [key, ivs];
+    }
+    return Object.fromEntries(Object.entries(best).map(([t, v]) => [t, v[1]]));
+  })();
+
+  /* ---------------- state ---------------- */
+  const S = {
+    gd: null, save: null, party: [], modified: false, view: 0, current: null, clipboard: null,
+    shownSpecies: null, editingEgg: false, shownMoves: [0, 0, 0, 0], editingPPUps: [0, 0, 0, 0],
+    pocket: 0, bagSel: null, combos: {},
+  };
+
+  /* ---------------- small UI helpers ---------------- */
+  function status(msg) { $("status").textContent = msg; }
+  function mark(msg) {
+    S.modified = true;
+    $("status").innerHTML = esc(msg) + ' <span class="dirty">· not downloaded yet</span>';
+    $("btnSave").textContent = "Download edited save •";
+  }
+  function ask(title, text, buttons = [["ok", "OK", true]]) {
+    return new Promise((resolve) => {
+      const d = $("dlgAsk");
+      $("askTitle").textContent = title;
+      $("askText").textContent = text;
+      $("askBtns").replaceChildren(...buttons.map(([val, label, primary]) => {
+        const b = document.createElement("button");
+        b.value = val; b.textContent = label; if (primary) b.className = "primary";
+        return b;
+      }));
+      d.returnValue = "";
+      d.onclose = () => resolve(d.returnValue || null);
+      d.showModal();
+      const p = d.querySelector("button.primary"); if (p) p.focus();
+    });
+  }
+  const info = (title, text) => ask(title, text);
+  const confirmYN = async (title, text) => (await ask(title, text, [["no", "No"], ["yes", "Yes", true]])) === "yes";
+  function intOf(input, lo, hi, name) {
+    const v = Number(input.value);
+    if (input.value.trim() === "" || !Number.isInteger(v)) throw new Error(`${name} must be a whole number.`);
+    if (v < lo || v > hi) throw new Error(`${name} must be between ${lo} and ${hi}.`);
+    return v;
+  }
+  const entries = (pairs) => pairs.map(([id, label]) => ({ id, label }));
+  const alpha = (pairs) => entries(pairs.sort((a, b) => BB2.naturalCmp(a[1], b[1])));
+
+  /* ---------------- ROM ---------------- */
+  async function loadCachedRom() {
+    let bundle = null;
+    try { bundle = await BB2.idb.get(ROM_KEY); } catch (e) { /* storage blocked */ }
+    if (bundle && bundle.version === BB2.BUNDLE_VERSION) {
+      try { useBundle(bundle); return true; } catch (e) { console.warn(e); }
+    }
+    return false;
+  }
+  function useBundle(bundle) {
+    const gd = new BB2.GameData(bundle);
+    S.gd = gd;
+    S.romName = bundle.name;
+    buildLists();
+    const st = $("romState");
+    st.className = "state good";
+    st.textContent = `✓ ${bundle.name || "ROM"} ready: ${gd.species.length} species, ${gd.moves.length} moves, ${gd.items.length} items.`;
+    $("romCard").classList.add("done");
+    $("saveCard").classList.remove("disabled");
+    status("ROM ready. Open your save to begin.");
+  }
+  async function loadRomFile(file) {
+    const st = $("romState"), bar = $("romProgress");
+    st.className = "state"; st.textContent = "Reading " + file.name + "…";
+    bar.hidden = false;
+    try {
+      const bundle = await BB2.extractRom(file, (f, t) => { bar.firstElementChild.style.width = Math.round(f * 100) + "%"; st.textContent = t; });
+      useBundle(bundle);
+      try { await BB2.idb.put(ROM_KEY, bundle); }
+      catch (e) { st.textContent += "\n(Couldn't store it in this browser, so you'll need to pick the ROM again next time.)"; }
+    } catch (e) {
+      st.className = "state bad"; st.textContent = "Couldn't read that ROM: " + e.message;
+    } finally { bar.hidden = true; }
+  }
+
+  function buildLists() {
+    const gd = S.gd;
+    S.lists = {
+      species: entries(gd.species.map((n, i) => [i, n]).filter(([i, n]) => n && i > 0 && (i < 650 || i >= 710))),
+      moves: [{ id: 0, label: "(none)" }, ...alpha(gd.moves.map((n, i) => [i, n]).filter(([i, n]) => i > 0 && n && !n.startsWith("---")))],
+      abilities: alpha(gd.abilities.map((n, i) => [i, n]).filter(([i, n]) => i > 0 && n && n !== "--")),
+      items: [{ id: 0, label: "(none)" }, ...alpha(gd.items.map((n, i) => [i, n]).filter(([i, n]) => i > 0 && n && n !== "???").map(([i]) => [i, gd.itemLabel(i)]))],
+      natures: entries(gd.natures.map((n, i) => [i, n])),
+      balls: entries(gd.balls.map((n, i) => [i, n])),
+    };
+  }
+
+  /* ---------------- save ---------------- */
+  async function openSaveFile(file) {
+    if (!S.gd) { await info("ROM needed", "Choose your Boundless Black 2 ROM first (step 1)."); return; }
+    if (S.modified && !(await confirmYN("Unsaved changes", "Discard the changes you haven't downloaded?"))) return;
+    let s;
+    try { s = new BB2.BB2Save(new Uint8Array(await file.arrayBuffer()), file.name); }
+    catch (e) { await info("Can't open save", e.message); return; }
+    const bad = s.verify();
+    if (bad.length) await info("Checksum warning", "Some blocks already had bad checksums before editing:\n" + bad.join(", "));
+    if (!s.sealOk()) await info("Seal warning", "This save's B2DEXEXT seal doesn't match its main data, so the game may call it corrupted. Downloading from this editor re-seals it.");
+    S.save = s; S.party = s.getParty(); S.modified = false; S.current = null;
+    if (!S.editorBuilt) buildEditor();
+    $("setup").hidden = true; $("editor").hidden = false;
+    ["btnOpen", "btnSave", "capBox"].forEach((id) => ($(id).hidden = false));
+    $("btnSave").textContent = "Download edited save";
+    $("trainer").innerHTML = `Trainer <b>${esc(s.trainerName)}</b> · TID ${String(s.tid).padStart(5, "0")} · SID ${String(s.sid).padStart(5, "0")} · <span class="muted">${esc(file.name)}</span>`;
+    const src = $("source");
+    src.replaceChildren(...["Party", ...Array.from({ length: BOX_COUNT }, (_, b) => `Box ${b + 1}: ${s.boxName(b)}`)].map((t, i) => new Option(t, i)));
+    const lv = parseInt(BB2.store.get("view", "0"), 10);
+    S.view = lv >= 0 && lv <= BOX_COUNT ? lv : 0;
+    src.value = S.view;
+    refreshCap(); refreshSlots(); refreshBag(); refreshCurrency();
+    selectSlot(0);
+    status(`Opened ${file.name}. Edit, then click “Download edited save” and put the file back in DeSmuME's Battery folder.`);
+  }
+  async function downloadSave() {
+    if (!S.save) return;
+    try {
+      S.save.setParty(S.party);
+      const bytes = S.save.build();
+      BB2.download(bytes, S.save.name || "Boundless Black 2.dsv");
+      S.modified = false;
+      $("btnSave").textContent = "Download edited save";
+      status(`Downloaded ${S.save.name}. Replace the save in DeSmuME's Battery folder with it (close the game first), then load the ROM.`);
+    } catch (e) { await info("Save failed", e.message); }
+  }
+
+  /* ---------------- level cap ---------------- */
+  const capOn = () => BB2.store.get("levelcap", "1") === "1";
+  function levelCap() { return S.save && capOn() ? LEVEL_CAPS[Math.min(S.save.badges, 8)][0] : null; }
+  function refreshCap() {
+    const b = Math.min(S.save.badges, 8), [cap, next] = LEVEL_CAPS[b];
+    $("capToggle").checked = capOn();
+    $("capText").textContent = capOn() ? `Level cap ${cap} (${b} badge${b === 1 ? "" : "s"}, until you beat ${next})` : "Level cap off";
+    $("capHint").textContent = levelCap() ? "max " + levelCap() : "";
+  }
+  async function checkLevelCap(level, name) {
+    const cap = levelCap();
+    if (cap === null || level <= cap) return level;
+    const b = Math.min(S.save.badges, 8);
+    const after = b === 8 ? "After you beat the Champion there's no cap, so you can untick “Enforce level cap”."
+      : `The cap rises to ${LEVEL_CAPS[b + 1][0]} after you beat ${LEVEL_CAPS[b][1]}.`;
+    const ans = await ask("Level cap", `${name} would be level ${level}, but your level cap is ${cap} (${b} badge${b === 1 ? "" : "s"}).\n${after}`,
+      [["cancel", "Change nothing"], ["cap", `Use level ${cap}`, true], ["over", "Go above the cap"]]);
+    return ans === "over" ? level : ans === "cap" ? cap : null;
+  }
+
+  /* ---------------- slots ---------------- */
+  const inParty = () => S.view === 0;
+  function describe(pk) {
+    const gd = S.gd, lv = gd.levelOf(pk), cap = levelCap();
+    return { name: pk.isEgg ? "Egg" : gd.speciesName(pk.species), nick: pk.isNicknamed && !pk.isEgg ? pk.nickname : "", lv, shiny: pk.isShiny, over: cap && lv > cap };
+  }
+  function iconFor(pk) {
+    if (!pk || pk.isEmpty || pk.isEgg) return null;
+    return S.gd.icon(pk.species, pk.genderSymbol === "♀");
+  }
+  function slotMons() {
+    if (inParty()) return S.party.slice();
+    const box = S.view - 1, out = [];
+    for (let i = 0; i < BOX_SLOTS; i++) out.push(S.save.getBoxMon(box, i));
+    return out;
+  }
+  function refreshSlots(keep) {
+    const list = $("slotList"), mons = slotMons(), rows = [];
+    const n = inParty() ? Math.min(6, mons.length + 1) : BOX_SLOTS;
+    for (let i = 0; i < n; i++) {
+      const pk = mons[i], row = document.createElement("div");
+      row.className = "slot"; row.dataset.i = i;
+      const no = inParty() ? i + 1 : String(i + 1).padStart(2, "0");
+      if (!pk || pk.isEmpty) {
+        row.classList.add("empty");
+        row.innerHTML = `<span class="no">${no}</span><span></span><span class="nm">${inParty() ? "empty (paste here to add)" : "empty"}</span><span></span>`;
+      } else {
+        const d = describe(pk), ic = iconFor(pk);
+        row.innerHTML = `<span class="no">${no}</span>${ic ? `<img src="${ic}" alt="">` : "<span></span>"}` +
+          `<span class="nm">${esc(d.name)}${d.shiny ? ' <span class="star">★</span>' : ""}${d.nick && d.nick !== d.name ? `<small>“${esc(d.nick)}”</small>` : ""}${d.over ? '<span class="over">▲ over level cap</span>' : ""}</span>` +
+          `<span class="lv">Lv ${d.lv}</span>`;
+      }
+      rows.push(row);
+    }
+    list.replaceChildren(...rows);
+    if (keep !== undefined && keep !== null && keep < rows.length) markSel(keep);
+    else S.current = null;
+  }
+  function markSel(i) {
+    const list = $("slotList");
+    list.querySelectorAll(".slot.sel").forEach((r) => r.classList.remove("sel"));
+    const r = list.querySelector(`.slot[data-i="${i}"]`);
+    if (r) { r.classList.add("sel"); r.scrollIntoView({ block: "nearest" }); }
+    S.sel = i;
+  }
+  function selectSlot(i) { markSel(i); onSlotSelect(); }
+  function getSelectedMon() {
+    const i = S.sel;
+    if (i === null || i === undefined) return null;
+    if (inParty()) return i < S.party.length ? S.party[i] : null;
+    return S.save.getBoxMon(S.view - 1, i);
+  }
+  function recalcParty(pk) { const lv = S.gd.levelOf(pk); pk.setPartyStats(lv, S.gd.calcStats(pk, lv)); }
+  function putMon(i, pk) {
+    if (inParty()) {
+      if (!pk) {
+        if (S.party.length <= 1) throw new Error("The party can't be empty.");
+        if (i < S.party.length) S.party.splice(i, 1);
+        return;
+      }
+      pk = pk.copy(); recalcParty(pk);
+      if (i < S.party.length) S.party[i] = pk; else S.party.push(pk);
+    } else S.save.setBoxMon(S.view - 1, i, pk);
+  }
+  function setView(v) {
+    v = BB2.clamp(v, 0, BOX_COUNT);
+    S.view = v; $("source").value = v; BB2.store.set("view", v);
+    refreshSlots(); selectSlot(0);
+  }
+  function copySlot() {
+    const pk = getSelectedMon();
+    if (pk && !pk.isEmpty) { S.clipboard = pk.copy(); status("Copied " + S.gd.speciesName(pk.species) + "."); }
+  }
+  async function pasteSlot() {
+    const i = S.sel;
+    if (i === null || i === undefined || !S.clipboard) return;
+    const cur = getSelectedMon();
+    if (cur && !cur.isEmpty && !(await confirmYN("Overwrite?", "Replace the Pokémon in this slot?"))) return;
+    try { putMon(i, S.clipboard); } catch (e) { await info("Can't paste", e.message); return; }
+    refreshSlots(); selectSlot(Math.min(i, $("slotList").children.length - 1));
+    mark("Pasted " + S.gd.speciesName(S.clipboard.species) + ".");
+  }
+  async function clearSlot() {
+    const i = S.sel, pk = getSelectedMon();
+    if (i === null || !pk || pk.isEmpty) return;
+    if (!(await confirmYN("Clear slot", `Remove ${S.gd.speciesName(pk.species)} from this slot?`))) return;
+    try { putMon(i, null); } catch (e) { await info("Can't clear", e.message); return; }
+    refreshSlots(); selectSlot(Math.min(i, $("slotList").children.length - 1));
+    mark("Slot cleared.");
+  }
+
+  /* ---------------- editor ---------------- */
+  function buildEditor() {
+    const gd = S.gd, L = S.lists, C = S.combos;
+    const itemIcon = (id) => (id ? gd.itemIcon(id) : null);
+    C.species = new BB2.Combo($("f-species"), L.species, { name: "Species", showId: true, onChange: previewSprite, icon: (id) => gd.icon(id) });
+    C.nature = new BB2.Combo($("f-nature"), L.natures, { name: "Nature", onChange: showStatsFromForm });
+    C.ability = new BB2.Combo($("f-ability"), L.abilities, { name: "Ability", unknown: (id) => gd.abilityName(id) });
+    C.item = new BB2.Combo($("f-item"), L.items, { name: "Held item", icon: itemIcon, onChange: previewSprite, unknown: (id) => gd.itemLabel(id) });
+    C.ball = new BB2.Combo($("f-ball"), L.balls, { name: "Ball", icon: (id) => itemIcon([0, ...Array.from({ length: 16 }, (_, i) => i + 1), 492, 493, 494, 495, 496, 497, 498, 499, 576][id]) });
+    const mv = $("moves");
+    C.moves = []; S.ppInputs = []; S.ppMax = [];
+    for (let i = 0; i < 4; i++) {
+      const lab = document.createElement("label"); lab.textContent = "Move " + (i + 1);
+      const host = document.createElement("div");
+      const ppl = document.createElement("label"); ppl.textContent = "PP";
+      const pp = Object.assign(document.createElement("input"), { type: "number", min: 0, max: 99, className: "num" });
+      const mx = document.createElement("span"); mx.className = "ppmax";
+      mv.append(lab, host, ppl, pp, mx);
+      C.moves.push(new BB2.Combo(host, L.moves, { name: "Move " + (i + 1), onChange: () => onMoveChanged(i), unknown: (id) => gd.moveName(id) }));
+      S.ppInputs.push(pp); S.ppMax.push(mx);
+    }
+    const tb = $("statRows");
+    S.ivIn = []; S.evIn = []; S.statOut = [];
+    STAT_LABELS.forEach((name) => {
+      const tr = document.createElement("tr");
+      const iv = Object.assign(document.createElement("input"), { type: "number", min: 0, max: 31 });
+      const ev = Object.assign(document.createElement("input"), { type: "number", min: 0, max: 252, step: 4 });
+      const st = document.createElement("td"); st.className = "st";
+      const cells = [name, iv, ev].map((x) => { const td = document.createElement("td"); td.append(x); return td; });
+      tr.append(...cells, st); tb.appendChild(tr);
+      S.ivIn.push(iv); S.evIn.push(ev); S.statOut.push(st);
+      [iv, ev].forEach((x) => x.addEventListener("input", () => { updateHPLabel(); showStatsFromForm(); }));
+    });
+    HP_TYPES.forEach((t, i) => $("hpPreset").appendChild(new Option(t, i)));
+    $("f-level").addEventListener("input", showStatsFromForm);
+    $("f-form").addEventListener("input", previewSprite);
+    $("f-shiny").addEventListener("change", previewSprite);
+    $("f-gender").addEventListener("change", previewSprite);
+    S.editorBuilt = true;
+  }
+
+  function onSlotSelect() {
+    const pk = getSelectedMon();
+    showSprite(pk);
+    if (!pk || pk.isEmpty) {
+      S.current = null;
+      $("pkFields").hidden = true; $("pkEmpty").hidden = false;
+      return;
+    }
+    $("pkFields").hidden = false; $("pkEmpty").hidden = true;
+    S.current = S.sel;
+    const gd = S.gd, C = S.combos;
+    C.species.set(pk.species);
+    $("f-nick").value = pk.nickname;
+    $("f-level").value = gd.levelOf(pk);
+    C.nature.set(pk.nature);
+    C.ability.set(pk.ability);
+    $("f-hidden").checked = pk.hiddenAbility;
+    C.item.set(pk.heldItem);
+    C.ball.set(pk.ball);
+    $("f-friend").value = pk.friendship;
+    $("f-form").value = pk.form;
+    $("f-shiny").checked = pk.isShiny;
+    $("f-gender").selectedIndex = { "♂": 0, "♀": 1 }[pk.genderSymbol] ?? 2;
+    S.editingPPUps = [0, 1, 2, 3].map((i) => pk.getPPUp(i));
+    for (let i = 0; i < 4; i++) {
+      const m = pk.getMove(i);
+      C.moves[i].set(m); S.ppInputs[i].value = pk.getPP(i); S.shownMoves[i] = m;
+      updatePPMax(i);
+    }
+    DISPLAY_TO_STORE.forEach((si, di) => { S.ivIn[di].value = pk.getIV(si); S.evIn[di].value = pk.getEV(si); });
+    $("hpPreset").value = "";
+    updateHPLabel();
+    $("infoLine").textContent = `Gender ${pk.genderSymbol} · OT ${pk.otName} · PID ${pk.pid.toString(16).toUpperCase().padStart(8, "0")}${pk.isEgg ? " · EGG" : ""}`;
+    S.shownSpecies = pk.species;
+    previewSprite();
+    showStatsFromForm();
+  }
+
+  /** A PK5 built from the form's current numbers, only for showing stats. */
+  function showStatsFromForm() {
+    const pk = getSelectedMon();
+    if (!pk || pk.isEmpty || S.current === null) return;
+    const t = pk.copy(), C = S.combos;
+    try {
+      t.species = C.species.get(); t.form = intOf($("f-form"), 0, 31, "Form"); t.nature = C.nature.get();
+      DISPLAY_TO_STORE.forEach((si, di) => { t.setIV(si, +S.ivIn[di].value || 0); t.setEV(si, +S.evIn[di].value || 0); });
+      const lv = BB2.clamp(+$("f-level").value || 1, 1, 100), st = S.gd.calcStats(t, lv);
+      DISPLAY_TO_STORE.forEach((si, di) => (S.statOut[di].textContent = st ? st[si] : ""));
+      const tot = S.evIn.reduce((a, x) => a + (+x.value || 0), 0);
+      $("evTotal").innerHTML = `${tot}/510`;
+      $("evTotal").className = tot > 510 ? "cap small" : "muted small";
+    } catch (e) { /* half-typed value */ }
+  }
+
+  function showSprite(pk) {
+    $("megaCaption").textContent = ""; $("megaBox").hidden = true;
+    S.editingEgg = !!(pk && !pk.isEmpty && pk.isEgg);
+    const img = $("sprite"), note = $("spriteNote");
+    if (!pk || pk.isEmpty || pk.isEgg) { img.removeAttribute("src"); note.textContent = pk && pk.isEgg ? "Egg" : ""; return; }
+    const u = S.gd.sprite(pk.species, pk.isShiny, pk.genderSymbol === "♀", pk.form);
+    if (u) { img.src = u; note.textContent = ""; } else { img.removeAttribute("src"); note.textContent = "(no sprite)"; }
+  }
+
+  /** Sprites for what's picked right now (before Apply), plus Mega/Primal/G-Max preview.
+      Also refills the nickname when the species changes (unless it's custom). */
+  function previewSprite() {
+    if (S.current === null || S.editingEgg) return;
+    const gd = S.gd, C = S.combos, species = C.species.tryGet();
+    if (species === null || !(species > 0 && species < gd.species.length)) return;
+    if (S.shownSpecies !== null && species !== S.shownSpecies) {
+      const old = gd.speciesName(S.shownSpecies).slice(0, 10), nick = $("f-nick").value.trim();
+      if (!nick || nick === old) $("f-nick").value = gd.speciesName(species).slice(0, 10);
+      $("f-form").value = 0;
+    }
+    S.shownSpecies = species;
+    const form = BB2.clamp(parseInt($("f-form").value, 10) || 0, 0, 31);
+    const shiny = $("f-shiny").checked, female = $("f-gender").selectedIndex === 1;
+    const u = gd.sprite(species, shiny, female, form), img = $("sprite");
+    if (u) { img.src = u; $("spriteNote").textContent = ""; } else { img.removeAttribute("src"); $("spriteNote").textContent = "(no sprite)"; }
+    const item = C.item.tryGet(0), mega = item ? gd.megaForm(species, item) : null;
+    if (mega) {
+      const [mform, kind] = mega, mu = gd.sprite(species, shiny, female, mform);
+      $("megaCaption").textContent = `${kind} form (holding ${gd.itemName(item)})`;
+      $("megaBox").hidden = false;
+      if (mu) $("megaSprite").src = mu; else $("megaSprite").removeAttribute("src");
+    } else { $("megaCaption").textContent = ""; $("megaBox").hidden = true; }
+    const p = gd.personalFor(species, 0);
+    if (p) {
+      $("abilityHint").textContent = "Species abilities: " + p.abilities.map((a) => gd.abilityName(a)).join(" / ");
+      $("genderHint").textContent = { 0: "This species is always male.", 254: "This species is always female.", 255: "This species is genderless." }[p.gender] || "";
+    }
+    showStatsFromForm();
+  }
+
+  function ppMaxFor(i, move) { return S.gd.maxPP(move, move === S.shownMoves[i] ? S.editingPPUps[i] : 0); }
+  function updatePPMax(i) {
+    const m = S.combos.moves[i].tryGet();
+    if (m === null) { S.ppMax[i].textContent = ""; return; }
+    const mx = ppMaxFor(i, m);
+    S.ppMax[i].textContent = m ? "/ " + mx : "";
+    S.ppInputs[i].max = Math.max(mx, 0);
+  }
+  function onMoveChanged(i) {
+    const m = S.combos.moves[i].tryGet();
+    if (m === null) return;
+    if (m !== S.shownMoves[i]) { S.editingPPUps[i] = 0; S.shownMoves[i] = m; S.ppInputs[i].value = S.gd.maxPP(m); }
+    updatePPMax(i);
+  }
+  function refillPP() {
+    for (let i = 0; i < 4; i++) {
+      const m = S.combos.moves[i].tryGet();
+      if (m === null) continue;
+      onMoveChanged(i); S.ppInputs[i].value = ppMaxFor(i, m);
+    }
+  }
+  function updateHPLabel() {
+    const ivs = [0, 0, 0, 0, 0, 0];
+    for (let di = 0; di < 6; di++) {
+      const v = parseInt(S.ivIn[di].value, 10);
+      if (Number.isNaN(v)) { $("hpNow").textContent = ""; return; }
+      ivs[DISPLAY_TO_STORE[di]] = BB2.clamp(v, 0, 31);
+    }
+    const [t, power] = hiddenPower(ivs);
+    $("hpNow").textContent = `Current: ${HP_TYPES[t]} (${power})`;
+  }
+  function applyHPPreset() {
+    const t = $("hpPreset").value;
+    if (t === "") return;
+    const ivs = HP_SPREADS[t];
+    DISPLAY_TO_STORE.forEach((si, di) => (S.ivIn[di].value = ivs[si]));
+    updateHPLabel(); showStatsFromForm();
+    status(`IVs set for Hidden Power ${HP_TYPES[t]}. Click Apply to keep them.`);
+  }
+
+  async function applyMon() {
+    const i = S.current;
+    let pk = i !== null ? getSelectedMon() : null;
+    if (!pk || pk.isEmpty) { await info("Nothing selected", "Select a Pokémon first."); return; }
+    pk = pk.copy();
+    const gd = S.gd, C = S.combos;
+    try {
+      const oldSpecies = pk.species, species = C.species.get();
+      pk.species = species;
+      pk.form = intOf($("f-form"), 0, 31, "Form");
+      const p = gd.personalFor(species, pk.form);
+      if (!p) throw new Error("No species data for #" + species);
+      let level = intOf($("f-level"), 1, 100, "Level");
+      const op = gd.personalFor(oldSpecies, pk.form), oldLevel = op ? levelForExp(op.growth, pk.exp) : null;
+      if (level !== oldLevel) {
+        level = await checkLevelCap(level, gd.speciesName(species));
+        if (level === null) return;
+        $("f-level").value = level;
+      }
+      if (levelForExp(p.growth, pk.exp) !== level || species !== oldSpecies) pk.exp = expForLevel(p.growth, level);
+      let nick = $("f-nick").value;
+      if (!pk.isNicknamed && (nick === gd.speciesName(oldSpecies) || !nick)) nick = gd.speciesName(species);
+      pk.nickname = Array.from(nick).slice(0, 10).join("");
+      pk.isNicknamed = Array.from(nick).slice(0, 10).join("") !== gd.speciesName(species).slice(0, 10);
+      pk.nature = C.nature.get();
+      pk.ability = C.ability.get();
+      pk.hiddenAbility = $("f-hidden").checked;
+      pk.heldItem = C.item.get();
+      pk.ball = C.ball.get();
+      pk.friendship = intOf($("f-friend"), 0, 255, "Friendship");
+      for (let m = 0; m < 4; m++) {
+        const move = C.moves[m].get();
+        let pp = intOf(S.ppInputs[m], 0, 99, "PP");
+        if (move !== pk.getMove(m)) { pk.setPPUp(m, 0); pp = gd.maxPP(move); }
+        pp = Math.min(pp, gd.maxPP(move, pk.getPPUp(m)));
+        pk.setMove(m, move); pk.setPP(m, pp);
+      }
+      let evTotal = 0;
+      for (let di = 0; di < 6; di++) {
+        const si = DISPLAY_TO_STORE[di];
+        pk.setIV(si, intOf(S.ivIn[di], 0, 31, STAT_LABELS[di] + " IV"));
+        const ev = intOf(S.evIn[di], 0, 255, STAT_LABELS[di] + " EV");
+        pk.setEV(si, ev); evTotal += ev;
+      }
+      if (evTotal > 510 && !(await confirmYN("EVs", `EV total is ${evTotal} (normal max is 510). Keep it?`))) return;
+      const want = $("f-gender").selectedIndex;
+      if (want < 2) pk.setGender(want, p.gender);
+      if ($("f-shiny").checked && !pk.isShiny) pk.makeShiny();
+      else if (!$("f-shiny").checked && pk.isShiny) pk.pid = (pk.pid ^ 0x10000000) >>> 0;
+      pk.setGenderFromRatio(p.gender);
+    } catch (e) { await info("Can't apply", e.message); return; }
+    putMon(i, pk);
+    refreshSlots(i); selectSlot(i);
+    mark("Updated " + gd.speciesName(pk.species) + ".");
+  }
+
+  /* ---------------- Showdown import ---------------- */
+  function templateMon() {
+    const src = S.party.find((p) => !p.isEmpty);
+    if (!src) throw new Error("Couldn't find a Pokémon in your party to copy trainer details from.");
+    const pk = src.copy(); pk.asStored();
+    const d = pk.d;
+    d[0x16] = 0; d.fill(0, 0x1e, 0x28); d.fill(0, 0x3c, 0x40); d.fill(0, 0x60, 0x64);
+    d[0x40] &= ~0x01; d[0x82] = 0;
+    BB2.w32(d, 0x38, BB2.u32(d, 0x38) & 0x3fffffff);
+    pk.pid = crypto.getRandomValues(new Uint32Array(1))[0];
+    return pk;
+  }
+  function buildFromSet(text, current, evMode, defaultLevel) {
+    const gd = S.gd, s = BB2.parseSet(text), notes = [];
+    const pk = current && !current.isEmpty ? current.copy() : templateMon();
+    pk.asStored();
+    if (!S.idx) S.idx = {
+      species: new BB2.NameIndex(gd.species, (i, n) => (i < 650 || i >= 710) && n !== "Egg" && n !== "Bad Egg"),
+      items: new BB2.NameIndex(gd.items, (i, n) => n !== "???"),
+      moves: new BB2.NameIndex(gd.moves, (i, n) => !n.startsWith("---")),
+      abilities: new BB2.NameIndex(gd.abilities, (i, n) => n !== "--"),
+      natures: new BB2.NameIndex(gd.natures),
+    };
+    const idx = S.idx;
+    const [base, battle, regional] = BB2.splitSpecies(s.species || "");
+    let [sp, why] = idx.species.find(base), stripped = base;
+    while (sp === null && stripped.includes("-")) {
+      stripped = stripped.slice(0, stripped.lastIndexOf("-"));
+      [sp] = idx.species.find(stripped);
+      if (sp !== null) notes.push(`'${base}' imported as ${gd.speciesName(sp)} (that form isn't set automatically).`);
+    }
+    if (sp === null) throw new Error("Species: " + why);
+    if (why) notes.push(why);
+    if (battle) notes.push(`${s.species} is a battle-only form, so it was imported as ${gd.speciesName(sp)}.`);
+    pk.species = sp;
+    let p = gd.personalFor(sp, 0), form = 0;
+    if (regional) {
+      const R = regional[0].toUpperCase() + regional.slice(1);
+      if (p.formCount === 2) { form = 1; notes.push(`Set the ${R} form (form 1). Check the sprite/stats look right.`); }
+      else notes.push(`${R} form not set automatically; set Form by hand if needed.`);
+    }
+    pk.form = form;
+    p = gd.personalFor(sp, form) || p;
+    pk.exp = expForLevel(p.growth, BB2.clamp(s.level || defaultLevel, 1, 100));
+    let item = 0;
+    if (s.item) {
+      [item, why] = idx.items.find(s.item);
+      if (item === null) { notes.push(`Item: ${why}, so no item was given.`); item = 0; }
+      else if (why) notes.push("Item: " + why);
+    }
+    pk.heldItem = item;
+    const sa = p.abilities.slice();
+    let ab;
+    if (s.ability) {
+      [ab, why] = idx.abilities.find(s.ability);
+      if (ab === null) { notes.push(`Ability: ${why}; kept ${gd.abilityName(sa[0])}.`); ab = sa[0]; }
+      else if (why) notes.push("Ability: " + why);
+    } else ab = sa[0];
+    if (battle && !sa.includes(ab)) {
+      notes.push(`${gd.abilityName(ab)} is the ${battle[0].toUpperCase() + battle.slice(1)} form's ability; the base Pokémon got ${gd.abilityName(sa[0])} instead (it changes ability when it transforms in battle).`);
+      ab = sa[0];
+    }
+    pk.ability = ab;
+    pk.hiddenAbility = ab === sa[2] && !sa.slice(0, 2).includes(ab);
+    let [nat, nwhy] = idx.natures.find(s.nature || "Serious");
+    if (nat === null) { notes.push(`Nature: ${nwhy}; set to Serious.`); [nat] = idx.natures.find("Serious"); }
+    pk.nature = nat || 0;
+    for (let m = 0; m < 4; m++) {
+      let mid = 0;
+      if (m < s.moves.length) {
+        [mid, why] = idx.moves.find(s.moves[m]);
+        if (mid === null) { notes.push(`Move ${m + 1}: ${why}, left empty.`); mid = 0; }
+        else if (why) notes.push(`Move ${m + 1}: ${why}`);
+      }
+      pk.setMove(m, mid); pk.setPPUp(m, 0); pk.setPP(m, gd.maxPP(mid));
+    }
+    const [evs, evNote] = BB2.evsFromSet(s.evs, evMode);
+    if (evNote) notes.push(evNote);
+    evs.forEach((v, si) => pk.setEV(si, v));
+    let ivs;
+    if (Object.keys(s.ivs).length) ivs = [0, 1, 2, 3, 4, 5].map((si) => s.ivs[si] ?? 31);
+    else if (HP_TYPES.includes(s.hpType)) { ivs = HP_SPREADS[HP_TYPES.indexOf(s.hpType)]; notes.push(`IVs set for Hidden Power ${s.hpType}.`); }
+    else ivs = [31, 31, 31, 31, 31, 31];
+    ivs.forEach((v, si) => pk.setIV(si, v));
+    const nick = s.nickname || gd.speciesName(sp), n10 = Array.from(nick).slice(0, 10).join("");
+    pk.nickname = n10;
+    pk.isNicknamed = !!s.nickname && n10 !== gd.speciesName(sp).slice(0, 10);
+    pk.friendship = s.happiness === null ? 255 : BB2.clamp(s.happiness, 0, 255);
+    if (s.gender) pk.setGender(s.gender === "F" ? 1 : 0, p.gender);
+    if (s.shiny && !pk.isShiny) pk.makeShiny();
+    else if (!s.shiny && pk.isShiny) pk.pid = (pk.pid ^ 0x10000000) >>> 0;
+    pk.setGenderFromRatio(p.gender);
+    return [pk, notes];
+  }
+  async function importDialog() {
+    if (!S.save) return;
+    const i = S.sel;
+    if (i === null || i === undefined) { await info("Import set", "Select the slot to import into first (an empty slot works)."); return; }
+    const cur = getSelectedMon(), d = $("dlgImport");
+    $("impTarget").textContent = cur && !cur.isEmpty ? `It will replace ${S.gd.speciesName(cur.species)} in this slot.` : "It will go into this empty slot.";
+    $("impLevel").value = cur && !cur.isEmpty ? S.gd.levelOf(cur) : levelCap() || 100;
+    d.showModal();
+    $("impText").focus();
+    $("impCancel").onclick = () => d.close();
+    $("impGo").onclick = async () => {
+      let pk, notes;
+      try {
+        const level = intOf($("impLevel"), 1, 100, "Level");
+        [pk, notes] = buildFromSet($("impText").value, cur, d.querySelector("input[name=evmode]:checked").value, level);
+      } catch (e) { await info("Import set", e.message); return; }
+      const growth = S.gd.personalFor(pk.species, pk.form).growth, got = levelForExp(growth, pk.exp);
+      const use = await checkLevelCap(got, S.gd.speciesName(pk.species));
+      if (use === null) return;
+      if (use !== got) { pk.exp = expForLevel(growth, use); notes.push(`Level set to your level cap (${use}) instead of ${got}.`); }
+      try { putMon(i, pk); } catch (e) { await info("Import set", e.message); return; }
+      d.close();
+      refreshSlots(); selectSlot(Math.min(i, $("slotList").children.length - 1));
+      const name = S.gd.speciesName(pk.species);
+      mark("Imported " + name + ".");
+      if (notes.length) await info("Imported " + name, "Imported, with these notes:\n\n• " + notes.join("\n• "));
+    };
+  }
+
+  /* ---------------- bag ---------------- */
+  function refreshPocketTabs() {
+    $("pockets").replaceChildren(...POCKETS.map(([name], p) => {
+      const b = document.createElement("button");
+      b.innerHTML = `${esc(name)}<small>${S.save ? S.save.getPocket(p).length : 0}</small>`;
+      if (p === S.pocket) b.className = "on";
+      b.onclick = () => { S.pocket = p; S.bagSel = null; refreshBag(); };
+      return b;
+    }));
+  }
+  function refreshBag(keep) {
+    refreshPocketTabs();
+    const list = $("bagList"), flt = $("bagFilter").value.trim().toLowerCase(), gd = S.gd;
+    const head = document.createElement("div");
+    head.className = "listhead";
+    head.innerHTML = '<span></span><span data-sort="name">Item (click to sort A–Z)</span><span></span><span data-sort="qty">Qty</span>';
+    head.querySelectorAll("[data-sort]").forEach((s) => (s.onclick = () => bagSort(s.dataset.sort)));
+    const rows = [head];
+    S.save.getPocket(S.pocket).forEach(([item, qty], n) => {
+      const label = gd.itemLabel(item);
+      if (flt && !label.toLowerCase().includes(flt)) return;
+      const r = document.createElement("div");
+      r.className = "irow"; r.dataset.n = n;
+      const ic = gd.itemIcon(item);
+      r.innerHTML = `${ic ? `<img src="${ic}" alt="">` : "<span></span>"}<span>${esc(label)}</span><span></span><span class="q">${qty}</span>`;
+      rows.push(r);
+    });
+    list.replaceChildren(...rows);
+    S.bagSel = keep !== undefined && keep !== null && list.querySelector(`.irow[data-n="${keep}"]`) ? keep : null;
+    if (S.bagSel !== null) { const r = list.querySelector(`.irow[data-n="${keep}"]`); r.classList.add("sel"); r.scrollIntoView({ block: "nearest" }); }
+    showBagItem();
+  }
+  function showBagItem() {
+    const gd = S.gd, list = S.save.getPocket(S.pocket), it = S.bagSel !== null ? list[S.bagSel] : null;
+    const ic = it && gd.itemIcon(it[0]);
+    if (ic) $("bagIcon").src = ic; else $("bagIcon").removeAttribute("src");
+    $("bagName").textContent = it ? gd.itemLabel(it[0]) : "Select an item in the list";
+    $("bagDesc").textContent = it ? gd.itemDescText(it[0]) : "";
+    $("bagQty").value = it ? it[1] : "";
+    $("bagQty").max = POCKETS[S.pocket][3];
+    ["bagUpdate", "bagRemove", "bagQty", "bagMax"].forEach((id) => ($(id).disabled = !it));
+  }
+  function bagSort(how) {
+    const items = S.save.getPocket(S.pocket), gd = S.gd;
+    const key = (it) => BB2.naturalKey(gd.itemLabel(it[0]));
+    items.sort(how === "name" ? (a, b) => BB2.cmpKeys(key(a), key(b)) : (a, b) => b[1] - a[1] || BB2.cmpKeys(key(a), key(b)));
+    S.save.setPocket(S.pocket, items);
+    S.bagSel = null; refreshBag();
+    mark(`${POCKETS[S.pocket][0]} pocket sorted ${how === "name" ? "A–Z" : "by quantity"}.`);
+  }
+  async function bagUpdate() {
+    if (S.bagSel === null) return;
+    const items = S.save.getPocket(S.pocket);
+    try { items[S.bagSel][1] = intOf($("bagQty"), 1, POCKETS[S.pocket][3], "Quantity"); }
+    catch (e) { await info("Bag", e.message); return; }
+    S.save.setPocket(S.pocket, items);
+    refreshBag(S.bagSel); mark("Bag updated.");
+  }
+  function bagRemove() {
+    if (S.bagSel === null) return;
+    const items = S.save.getPocket(S.pocket);
+    const [gone] = items.splice(S.bagSel, 1);
+    S.save.setPocket(S.pocket, items);
+    refreshBag(Math.min(S.bagSel, items.length - 1));
+    mark(`Removed ${S.gd.itemLabel(gone[0])}.`);
+  }
+  /** Add qty to the item's pocket (topping up a stack, capped). Returns [pocket, new qty]. */
+  function bagGive(item, qty) {
+    const p = S.gd.pocketOf(item), [name, , slots, maxq] = POCKETS[p], items = S.save.getPocket(p);
+    let now;
+    const have = items.find((it) => it[0] === item);
+    if (have) { have[1] = Math.min(maxq, have[1] + qty); now = have[1]; }
+    else {
+      if (items.length >= slots) throw new Error(`The ${name} pocket is full (${slots} items).`);
+      now = Math.min(maxq, qty); items.push([item, now]);
+    }
+    S.save.setPocket(p, items);
+    return [p, now];
+  }
+
+  /* ---------------- Add Items window ---------------- */
+  const AD = { sel: new Set(), anchor: null, order: [], last: null };
+  function openAddItems() {
+    if (!S.save) return;
+    const gd = S.gd;
+    AD.all = gd.items.map((n, i) => [i, n]).filter(([i, n]) => i > 0 && n && n !== "???").map(([i]) => [i, gd.itemLabel(i)]);
+    AD.sel.clear(); AD.last = null;
+    $("addPocket").replaceChildren(new Option("All pockets", -1), ...POCKETS.map(([n], p) => new Option(n, p)));
+    $("addPocket").value = S.pocket;
+    $("addSearch").value = ""; $("addStatus").textContent = "";
+    renderAdd();
+    $("dlgAdd").showModal();
+    $("addSearch").focus();
+  }
+  function ownedCounts() {
+    const have = new Map();
+    for (let p = 0; p < POCKETS.length; p++) for (const [i, q] of S.save.getPocket(p)) have.set(i, (have.get(i) || 0) + q);
+    return have;
+  }
+  function renderAdd() {
+    const gd = S.gd, text = $("addSearch").value.trim().toLowerCase(), pk = +$("addPocket").value;
+    const hide = $("addHide").checked, how = $("addSort").value, have = ownedCounts();
+    let rows = AD.all.filter(([i, l]) => (!text || l.toLowerCase().includes(text) || text === String(i)) && (pk < 0 || gd.pocketOf(i) === pk) && !(hide && have.get(i)));
+    const nk = (r) => BB2.naturalKey(r[1]);
+    if (how === "Item number") rows.sort((a, b) => a[0] - b[0]);
+    else if (how === "Pocket, then A–Z") rows.sort((a, b) => gd.pocketOf(a[0]) - gd.pocketOf(b[0]) || BB2.cmpKeys(nk(a), nk(b)));
+    else rows.sort((a, b) => (how === "Z–A" ? -1 : 1) * BB2.cmpKeys(nk(a), nk(b)));
+    AD.order = rows.map((r) => r[0]);
+    for (const id of [...AD.sel]) if (!AD.order.includes(id)) AD.sel.delete(id);
+    const list = $("addList"), head = document.createElement("div");
+    head.className = "listhead";
+    head.innerHTML = '<span></span><span>Item</span><span>Pocket</span><span>In bag</span>';
+    const frag = [head];
+    for (const [i, l] of rows) {
+      const r = document.createElement("div");
+      r.className = "irow" + (AD.sel.has(i) ? " sel" : ""); r.dataset.id = i;
+      r.innerHTML = `<img data-icon="${i}" alt=""><span>${esc(l)}</span><span class="pk">${POCKETS[gd.pocketOf(i)][0]}</span><span class="q">${have.get(i) || ""}</span>`;
+      frag.push(r);
+    }
+    list.replaceChildren(...frag);
+    lazyIcons(list);
+    showAddInfo();
+  }
+  let iconObserver = null;
+  function lazyIcons(root) {
+    if (!("IntersectionObserver" in window)) { root.querySelectorAll("img[data-icon]").forEach(setIcon); return; }
+    if (iconObserver) iconObserver.disconnect();
+    iconObserver = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) { setIcon(e.target); iconObserver.unobserve(e.target); } }), { root, rootMargin: "200px" });
+    root.querySelectorAll("img[data-icon]").forEach((im) => iconObserver.observe(im));
+  }
+  function setIcon(im) { const u = S.gd.itemIcon(+im.dataset.icon); if (u) im.src = u; im.removeAttribute("data-icon"); }
+  function showAddInfo() {
+    const gd = S.gd, sel = AD.order.filter((i) => AD.sel.has(i));
+    const icon = sel.length ? gd.itemIcon(sel[0]) : null;
+    if (icon) $("addIcon").src = icon; else $("addIcon").removeAttribute("src");
+    if (!sel.length) { $("addName").textContent = "Pick one or more items (Ctrl/Shift-click to pick several)"; $("addDesc").textContent = ""; }
+    else if (sel.length === 1) { $("addName").textContent = `${gd.itemLabel(sel[0])} · ${POCKETS[gd.pocketOf(sel[0])][0]} pocket`; $("addDesc").textContent = gd.itemDescText(sel[0]); }
+    else { $("addName").textContent = `${sel.length} items selected`; $("addDesc").textContent = sel.slice(0, 12).map((i) => gd.itemLabel(i)).join(", ") + (sel.length > 12 ? " …" : ""); }
+    $("addGo").disabled = !sel.length;
+  }
+  function addClick(e) {
+    const r = e.target.closest(".irow");
+    if (!r) return;
+    const id = +r.dataset.id;
+    if (e.shiftKey && AD.anchor !== null) {
+      const a = AD.order.indexOf(AD.anchor), b = AD.order.indexOf(id);
+      if (!e.ctrlKey && !e.metaKey) AD.sel.clear();
+      AD.order.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => AD.sel.add(x));
+    } else if (e.ctrlKey || e.metaKey) { if (AD.sel.has(id)) AD.sel.delete(id); else AD.sel.add(id); AD.anchor = id; }
+    else { AD.sel.clear(); AD.sel.add(id); AD.anchor = id; }
+    $("addList").querySelectorAll(".irow").forEach((x) => x.classList.toggle("sel", AD.sel.has(+x.dataset.id)));
+    showAddInfo();
+  }
+  async function addSelected() {
+    const sel = AD.order.filter((i) => AD.sel.has(i));
+    if (!sel.length) return;
+    let qty;
+    try { qty = intOf($("addQty"), 1, 999, "Quantity"); } catch (e) { await info("Add items", e.message); return; }
+    const done = [], errors = new Set();
+    for (const i of sel) {
+      try { const [p, now] = bagGive(i, qty); AD.last = [p, i]; done.push(`${S.gd.itemLabel(i)} ×${now}`); }
+      catch (e) { errors.add(e.message); }
+    }
+    if (done.length) {
+      mark(`Added ${done.length} item${done.length === 1 ? "" : "s"} to the bag.`);
+      $("addStatus").textContent = "In bag now: " + done.slice(0, 6).join(", ") + (done.length > 6 ? " …" : "");
+      const scroll = $("addList").scrollTop; renderAdd(); $("addList").scrollTop = scroll;
+    }
+    if (errors.size) await info("Add items", [...errors].join("\n"));
+  }
+  function closeAddItems() {
+    $("dlgAdd").close();
+  }
+  function afterAddClosed() {
+    if (AD.last) {
+      const [p, item] = AD.last;
+      S.pocket = p; $("bagFilter").value = "";
+      const n = S.save.getPocket(p).findIndex((it) => it[0] === item);
+      refreshBag(n);
+    } else refreshBag();
+  }
+
+  /* ---------------- money & BP ---------------- */
+  function refreshCurrency() { $("money").value = S.save.money; $("bp").value = S.save.bp; }
+  async function applyCurrency() {
+    let money, bp;
+    try { money = intOf($("money"), 0, MONEY_MAX, "Money"); bp = intOf($("bp"), 0, BP_MAX, "BP"); }
+    catch (e) { await info("Money & BP", e.message); return; }
+    if (money !== S.save.money) S.save.money = money;
+    if (bp !== S.save.bp) S.save.bp = bp;
+    mark(`Money set to ₽${BB2.fmt(money)}, BP set to ${bp}.`);
+  }
+
+  /* ---------------- wiring ---------------- */
+  function showTab(name) {
+    document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+    ["pk", "bag", "cur"].forEach((t) => ($("tab-" + t).hidden = t !== name));
+    S.tab = name;
+  }
+  const isROM = (f) => /\.nds$/i.test(f.name) || f.size > 8 * 1024 * 1024;
+  async function handleFiles(files) {
+    for (const f of files) {
+      if (isROM(f)) await loadRomFile(f);
+      else await openSaveFile(f);
+    }
+  }
+  function wire() {
+    $("ver").textContent = VERSION === "dev" ? "dev build" : "v" + VERSION;
+    $("romInput").onchange = (e) => { if (e.target.files[0]) loadRomFile(e.target.files[0]); e.target.value = ""; };
+    $("saveInput").onchange = (e) => { if (e.target.files[0]) openSaveFile(e.target.files[0]); e.target.value = ""; };
+    $("btnOpen").onclick = () => $("saveInput").click();
+    $("btnSave").onclick = downloadSave;
+    $("romLink").onclick = (e) => { e.preventDefault(); $("romInput").click(); };
+    const drop = $("drop");
+    document.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) drop.classList.remove("over"); });
+    document.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); handleFiles([...e.dataTransfer.files]); });
+    $("capToggle").onchange = (e) => { BB2.store.set("levelcap", e.target.checked ? "1" : "0"); refreshCap(); refreshSlots(S.sel); };
+    document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+
+    // Pokémon tab
+    $("source").onchange = (e) => setView(+e.target.value);
+    $("boxPrev").onclick = () => setView(S.view - 1);
+    $("boxNext").onclick = () => setView(S.view + 1);
+    $("slotList").onclick = (e) => {
+      const r = e.target.closest(".slot");
+      if (r && +r.dataset.i !== S.current) selectSlot(+r.dataset.i);
+      else if (r) markSel(+r.dataset.i);
+    };
+    $("slotList").onkeydown = (e) => {
+      const n = $("slotList").children.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); selectSlot(BB2.clamp((S.sel ?? -1) + (e.key === "ArrowDown" ? 1 : -1), 0, n - 1)); }
+      else if (e.key === "PageUp") { e.preventDefault(); setView(S.view - 1); }
+      else if (e.key === "PageDown") { e.preventDefault(); setView(S.view + 1); }
+      else if (e.key === "Delete") { e.preventDefault(); clearSlot(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copySlot(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") { e.preventDefault(); pasteSlot(); }
+    };
+    $("btnCopy").onclick = copySlot; $("btnPaste").onclick = pasteSlot; $("btnClear").onclick = clearSlot;
+    $("btnImport").onclick = importDialog;
+    $("btnApply").onclick = applyMon;
+    $("btnMaxIV").onclick = () => { S.ivIn.forEach((x) => (x.value = 31)); updateHPLabel(); showStatsFromForm(); };
+    $("btnClearEV").onclick = () => { S.evIn.forEach((x) => (x.value = 0)); showStatsFromForm(); };
+    $("btnRefillPP").onclick = refillPP;
+    $("hpPreset").onchange = applyHPPreset;
+
+    // Bag tab
+    $("bagFilter").oninput = () => { S.bagSel = null; refreshBag(); };
+    $("bagSortName").onclick = () => bagSort("name");
+    $("bagSortQty").onclick = () => bagSort("qty");
+    $("bagList").onclick = (e) => {
+      const r = e.target.closest(".irow"); if (!r) return;
+      $("bagList").querySelectorAll(".irow.sel").forEach((x) => x.classList.remove("sel"));
+      r.classList.add("sel"); S.bagSel = +r.dataset.n; showBagItem();
+    };
+    $("bagList").ondblclick = (e) => { if (e.target.closest(".irow")) { $("bagQty").focus(); $("bagQty").select(); } };
+    $("bagList").onkeydown = (e) => {
+      const rows = [...$("bagList").querySelectorAll(".irow")];
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        let k = rows.findIndex((r) => +r.dataset.n === S.bagSel);
+        k = BB2.clamp(k + (e.key === "ArrowDown" ? 1 : -1), 0, rows.length - 1);
+        if (rows[k]) rows[k].click(), rows[k].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Delete") { e.preventDefault(); bagRemove(); }
+      else if (e.key === "Enter") { e.preventDefault(); $("bagQty").focus(); $("bagQty").select(); }
+    };
+    $("bagQty").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); bagUpdate(); } };
+    $("bagMax").onclick = () => ($("bagQty").value = POCKETS[S.pocket][3]);
+    $("bagUpdate").onclick = bagUpdate; $("bagRemove").onclick = bagRemove;
+    $("btnAddItems").onclick = openAddItems;
+
+    // Add Items
+    $("addSearch").oninput = renderAdd; $("addPocket").onchange = renderAdd; $("addSort").onchange = renderAdd; $("addHide").onchange = renderAdd;
+    $("addSearch").onkeydown = (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); const f = $("addList").querySelector(".irow"); if (f) { if (!AD.sel.size) f.click(); $("addList").focus(); } }
+    };
+    $("addList").onclick = addClick;
+    $("addList").ondblclick = (e) => { if (e.target.closest(".irow")) addSelected(); };
+    $("addList").onkeydown = (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const cur = AD.anchor !== null ? AD.order.indexOf(AD.anchor) : -1;
+      const k = BB2.clamp(cur + (e.key === "ArrowDown" ? 1 : -1), 0, AD.order.length - 1), id = AD.order[k];
+      const r = $("addList").querySelector(`.irow[data-id="${id}"]`);
+      if (r) { addClick({ target: r, shiftKey: e.shiftKey, ctrlKey: false, metaKey: false }); r.scrollIntoView({ block: "nearest" }); }
+    };
+    $("dlgAdd").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.tagName !== "BUTTON") { e.preventDefault(); addSelected(); }
+    });
+    $("addMax").onclick = () => ($("addQty").value = 999);
+    $("addGo").onclick = addSelected;
+    $("addClose").onclick = closeAddItems;
+    $("dlgAdd").addEventListener("close", afterAddClosed);
+
+    // Money & BP
+    $("btnCur").onclick = applyCurrency;
+    document.querySelectorAll("[data-max]").forEach((b) => (b.onclick = () => ($(b.dataset.max).value = b.dataset.max === "money" ? MONEY_MAX : BP_MAX)));
+
+    // global shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (!S.save || document.querySelector("dialog[open]")) return;
+      const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+      if (mod && k === "s") { e.preventDefault(); downloadSave(); }
+      else if (mod && k === "enter" && S.tab !== "bag" && S.tab !== "cur") { e.preventDefault(); applyMon(); }
+      else if (mod && k === "i") { e.preventDefault(); showTab("pk"); importDialog(); }
+      else if (e.key === "Insert" && S.tab === "bag") { e.preventDefault(); openAddItems(); }
+    });
+    window.addEventListener("beforeunload", (e) => { if (S.modified) { e.preventDefault(); e.returnValue = ""; } });
+  }
+
+  async function start() {
+    wire();
+    showTab("pk");
+    $("saveCard").classList.add("disabled");
+    status("Checking for a stored ROM…");
+    if (!(await loadCachedRom())) {
+      $("romState").textContent = "No ROM yet. Choose your Boundless Black 2 .nds file (or drop it on the page).";
+      status("Choose your ROM to begin.");
+    }
+  }
+  BB2.app = { S, buildFromSet, bagGive, openSaveFile, loadRomFile, useBundle, applyMon, selectSlot, setView, downloadSave, refreshSlots, refreshBag };
+  start();
+})();

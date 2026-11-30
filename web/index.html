@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BB2 Save Editor</title>
+<meta name="description" content="Save editor for the Pokémon Black 2 ROM hack Boundless Black 2. Runs entirely in your browser; works offline.">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="icon.png" alt="" width="28" height="28"><div><b>BB2 Save Editor</b><small>Boundless Black 2 · <span id="ver">v0</span></small></div></div>
+  <div id="trainer" class="trainer"></div>
+  <div class="spacer"></div>
+  <div id="capBox" class="capbox" hidden>
+    <label class="check"><input type="checkbox" id="capToggle"> Enforce level cap</label>
+    <span id="capText" class="cap"></span>
+  </div>
+  <button id="btnOpen" hidden>Open save…</button>
+  <button id="btnSave" class="primary" hidden>Download edited save <kbd>Ctrl+S</kbd></button>
+</header>
+
+<main>
+  <!-- ======== setup: ROM + save ======== -->
+  <section id="setup">
+    <h1>Edit your Boundless Black 2 save</h1>
+    <p class="lead">Change your Pokémon, items, money and BP, then download a checked, re-sealed copy of the save.
+      Everything runs in this page: your ROM and save never leave your computer.</p>
+    <div class="steps">
+      <div class="card" id="romCard">
+        <div class="stepno">1</div>
+        <h2>Your Boundless Black 2 ROM</h2>
+        <p class="muted">Names, sprites and icons are read from your own copy of the game. You only need to do this once per browser;
+          the parts the editor needs are kept on this device.</p>
+        <div id="romState" class="state"></div>
+        <div class="progress" id="romProgress" hidden><div></div></div>
+        <label class="filebtn">Choose ROM (.nds)…<input type="file" id="romInput" accept=".nds"></label>
+      </div>
+      <div class="card" id="saveCard">
+        <div class="stepno">2</div>
+        <h2>Your save</h2>
+        <p class="muted">The battery save from DeSmuME (<code>Battery\Boundless Black 2.dsv</code>) or a 1 MB <code>.sav</code>.
+          Close the game first. Your original file is never changed; you download an edited copy.</p>
+        <div id="drop" class="drop">Drop the <b>.dsv</b> / <b>.sav</b> here (or the ROM)<br><span class="muted">or</span>
+          <label class="filebtn">Choose save…<input type="file" id="saveInput" accept=".dsv,.sav"></label></div>
+      </div>
+    </div>
+    <ul class="features">
+      <li><b>Pokémon</b> Party and all 40 boxes: species, form, level, nature, ability (including the hack's new ones), item, moves with PP, IVs, EVs, gender, shiny. Copy, paste, clear and Showdown import.</li>
+      <li><b>Bag</b> Every pocket with item icons, sorting, and an Add Items window that files each item into the right pocket.</li>
+      <li><b>Money &amp; BP</b> Up to ₽9,999,999 and 9,999 BP.</li>
+      <li><b>Safe saves</b> Block checksums, both save copies and the hack's B2DEXEXT seal are rebuilt, so the game doesn't call the save corrupted.</li>
+    </ul>
+    <p class="muted small">Prefer a program? The Windows version is on the <a href="https://github.com/Landeel/BB2-Standalone-Save-Editor/releases/latest" target="_blank" rel="noopener">releases page</a>,
+      along with <b>BB2Editor-web.html</b>, a single-file copy of this page that works without internet.</p>
+  </section>
+
+  <!-- ======== editor ======== -->
+  <section id="editor" hidden>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="pk" class="on">Pokémon</button>
+      <button role="tab" data-tab="bag">Bag</button>
+      <button role="tab" data-tab="cur">Money &amp; BP</button>
+    </nav>
+
+    <!-- Pokémon -->
+    <div class="tab" id="tab-pk">
+      <div class="pk-layout">
+        <aside class="slots">
+          <div class="row gap">
+            <button id="boxPrev" title="Previous box (PgUp)">‹</button>
+            <select id="source"></select>
+            <button id="boxNext" title="Next box (PgDn)">›</button>
+          </div>
+          <div id="slotList" class="slotlist" tabindex="0"></div>
+          <div class="row gap">
+            <button id="btnCopy" title="Ctrl+C">Copy</button>
+            <button id="btnPaste" title="Ctrl+V">Paste</button>
+            <button id="btnClear" title="Del">Clear</button>
+          </div>
+          <button id="btnImport" class="wide">Import Showdown set… <kbd>Ctrl+I</kbd></button>
+          <p class="muted small">Ctrl+C / Ctrl+V copy-paste · Del clear · PgUp/PgDn boxes · Ctrl+Enter apply</p>
+        </aside>
+
+        <div class="pk-form" id="pkForm">
+          <div class="empty-note" id="pkEmpty">Pick a Pokémon on the left. To add one, copy a Pokémon and paste it into an empty slot, or import a Showdown set.</div>
+          <div id="pkFields" hidden>
+            <div class="grid4">
+              <label>Species</label><div id="f-species"></div>
+              <label>Nickname</label><input id="f-nick" maxlength="10">
+              <label>Level</label><div class="row gap"><input id="f-level" type="number" min="1" max="100" class="num"><span id="capHint" class="cap"></span></div>
+              <label>Nature</label><div id="f-nature"></div>
+              <label>Ability</label><div id="f-ability"></div>
+              <label></label><label class="check"><input type="checkbox" id="f-hidden"> Hidden ability flag</label>
+              <span></span><div id="abilityHint" class="hint span3"></div>
+              <label>Held item</label><div id="f-item"></div>
+              <label>Ball</label><div id="f-ball"></div>
+              <label>Friendship</label><input id="f-friend" type="number" min="0" max="255" class="num">
+              <label>Form</label><input id="f-form" type="number" min="0" max="31" class="num">
+              <label>Gender</label><select id="f-gender"><option>Male ♂</option><option>Female ♀</option><option>Genderless</option></select>
+              <label></label><label class="check"><input type="checkbox" id="f-shiny"> Shiny ★</label>
+              <span></span><div class="hint span3"><span id="genderHint"></span> <span id="infoLine"></span></div>
+            </div>
+            <h3>Moves</h3>
+            <div class="moves" id="moves"></div>
+            <h3>Stats</h3>
+            <div class="stats-wrap">
+              <table class="stats">
+                <thead><tr><th></th><th>IV</th><th>EV</th><th>Stat</th></tr></thead>
+                <tbody id="statRows"></tbody>
+                <tfoot><tr><td></td><td></td><td id="evTotal" class="muted small"></td><td></td></tr></tfoot>
+              </table>
+              <div class="stat-tools">
+                <button id="btnMaxIV">Max all IVs</button>
+                <button id="btnClearEV">Clear EVs</button>
+                <button id="btnRefillPP">Refill PP</button>
+                <label class="small">Hidden Power IVs</label>
+                <select id="hpPreset"><option value="">Choose a type…</option></select>
+                <span class="muted small">Sets the highest IVs (30/31) that give this type.</span>
+                <span id="hpNow" class="small"></span>
+              </div>
+            </div>
+            <button id="btnApply" class="primary wide">Apply changes to this Pokémon <kbd>Ctrl+Enter</kbd></button>
+          </div>
+        </div>
+
+        <aside class="sprites">
+          <div class="spritebox"><img id="sprite" alt=""><span id="spriteNote"></span></div>
+          <div id="megaCaption" class="mega-caption"></div>
+          <div class="spritebox mega" id="megaBox" hidden><img id="megaSprite" alt=""></div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Bag -->
+    <div class="tab" id="tab-bag" hidden>
+      <div class="bag-layout">
+        <div class="bag-main">
+          <div class="pockets" id="pockets"></div>
+          <div class="row gap">
+            <input id="bagFilter" placeholder="Filter this pocket…">
+            <button id="bagSortName">Sort A–Z</button>
+            <button id="bagSortQty">Sort by qty</button>
+          </div>
+          <div class="itemlist" id="bagList" tabindex="0"></div>
+        </div>
+        <aside class="bag-side">
+          <button id="btnAddItems" class="primary wide">＋ Add items… <kbd>Ins</kbd></button>
+          <div class="item-info">
+            <img id="bagIcon" alt="" class="icon32"><b id="bagName">Select an item in the list</b>
+            <p id="bagDesc" class="muted"></p>
+          </div>
+          <label>Quantity</label>
+          <div class="row gap"><input id="bagQty" type="number" min="1" max="999" class="num"><button id="bagMax">Max</button></div>
+          <button id="bagUpdate" class="wide">Update quantity <kbd>Enter</kbd></button>
+          <button id="bagRemove" class="wide">Remove from bag <kbd>Del</kbd></button>
+          <p class="muted small">Double-click an item to edit its quantity. New items go into the right pocket automatically.</p>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Money & BP -->
+    <div class="tab" id="tab-cur" hidden>
+      <div class="card narrow">
+        <div class="grid3">
+          <label>Money (₽)</label><input id="money" type="number" min="0" max="9999999" class="num wide-num"><button data-max="money">Max</button>
+          <label>BP (Battle Points)</label><input id="bp" type="number" min="0" max="9999" class="num wide-num"><button data-max="bp">Max</button>
+        </div>
+        <button id="btnCur" class="primary wide">Apply</button>
+        <p class="muted small">Max ₽9,999,999 and 9,999 BP. BP is spent at the Battle Subway and PWT counters.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="statusbar"><span id="status">Loading…</span><span class="spacer"></span>
+  <a id="romLink" href="#" class="small">ROM</a>
+  <a href="https://github.com/Landeel/BB2-Standalone-Save-Editor" target="_blank" rel="noopener" class="small">GitHub</a>
+  <a href="https://github.com/Landeel/BB2-Standalone-Save-Editor/releases/latest" target="_blank" rel="noopener" class="small">Latest version</a>
+</footer>
+
+<!-- generic question dialog -->
+<dialog id="dlgAsk"><form method="dialog"><h3 id="askTitle"></h3><p id="askText"></p><div class="btns" id="askBtns"></div></form></dialog>
+
+<!-- Showdown import -->
+<dialog id="dlgImport" class="wide-dlg">
+  <h3>Import Smogon / Showdown set</h3>
+  <p id="impTarget" class="muted"></p>
+  <textarea id="impText" rows="12" spellcheck="false" placeholder="Absol @ Absolite Z&#10;Ability: Super Luck&#10;Level: 50&#10;EVs: 252 Atk / 4 SpD / 252 Spe&#10;Jolly Nature&#10;- Swords Dance&#10;- Knock Off&#10;- Sucker Punch&#10;- Night Slash"></textarea>
+  <div class="row gap wrap">
+    <span>EVs are:</span>
+    <label class="check"><input type="radio" name="evmode" value="auto" checked> Auto-detect</label>
+    <label class="check"><input type="radio" name="evmode" value="evs"> Normal EVs (0-252)</label>
+    <label class="check"><input type="radio" name="evmode" value="sp"> Champions stat points (0-32)</label>
+  </div>
+  <div class="row gap"><span>Level if the set has none:</span><input id="impLevel" type="number" min="1" max="100" class="num"></div>
+  <p class="muted small">Megas, Primals and Gigantamax forms are imported as the base Pokémon holding the set's item.</p>
+  <div class="btns"><button id="impCancel">Cancel</button><button id="impGo" class="primary">Import</button></div>
+</dialog>
+
+<!-- Add items -->
+<dialog id="dlgAdd" class="add-dlg">
+  <div class="row gap wrap add-bar">
+    <input id="addSearch" placeholder="Search items…" autocomplete="off">
+    <select id="addPocket"></select>
+    <select id="addSort"><option>A–Z</option><option>Z–A</option><option>Item number</option><option>Pocket, then A–Z</option></select>
+    <label class="check"><input type="checkbox" id="addHide"> Hide items I have</label>
+  </div>
+  <div class="itemlist add-list" id="addList" tabindex="0"></div>
+  <div class="add-foot">
+    <img id="addIcon" class="icon32" alt="">
+    <div class="add-info"><b id="addName">Pick one or more items (Ctrl/Shift-click to pick several)</b><p id="addDesc" class="muted"></p></div>
+  </div>
+  <div class="row gap wrap">
+    <span>Quantity to add</span><input id="addQty" type="number" min="1" max="999" value="1" class="num"><button id="addMax">Max</button>
+    <span class="spacer"></span>
+    <button id="addGo" class="primary">Add to bag <kbd>Enter</kbd></button>
+    <button id="addClose">Close <kbd>Esc</kbd></button>
+  </div>
+  <p id="addStatus" class="ok small"></p>
+</dialog>
+
+<script src="js/util.js"></script>
+<script src="js/rom.js"></script>
+<script src="js/gfx.js"></script>
+<script src="js/difflib.js"></script>
+<script src="js/pk5.js"></script>
+<script src="js/save5.js"></script>
+<script src="js/gamedata.js"></script>
+<script src="js/smogon.js"></script>
+<script src="js/combo.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

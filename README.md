@@ -6,6 +6,13 @@ BB2 Editor - save editor for the Pokemon Black 2 ROM hack "Boundless Black 2"
 
 No install needed. Unzip anywhere and double-click BB2Editor.exe.
 
+WEB VERSION
+- Use it in the browser: https://landeel.github.io/BB2-Standalone-Save-Editor/
+- Or download BB2Editor-web.html from the releases page and open it; it works
+  offline. Same features as the exe. Your ROM and save stay on your computer.
+- You download the edited save instead of it being written in place: put the
+  downloaded file back in DeSmuME's Battery folder (close the game first).
+
 FIRST RUN
 - If the exe is in (or next to) the folder that holds your "Boundless Black 2.nds",
   it finds the ROM automatically. Otherwise it asks you to pick it once.
