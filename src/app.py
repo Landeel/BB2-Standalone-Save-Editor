@@ -428,8 +428,11 @@ class App(tk.Tk):
         self.w_gender = row("Gender", ttk.Combobox(f, state="readonly", width=12,
                                                    values=GENDER_CHOICES))
         self.v_shiny = tk.BooleanVar()
-        row("", ttk.Checkbutton(f, text="Shiny", variable=self.v_shiny), 2)
+        row("", ttk.Checkbutton(f, text="Shiny", variable=self.v_shiny, command=self.preview_sprite), 2)
         r += 1
+        for ev in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
+            self.w_species.bind(ev, lambda e: self.preview_sprite(), add="+")
+        self.w_gender.bind("<<ComboboxSelected>>", lambda e: self.preview_sprite(), add="+")
         self.gender_hint = ttk.Label(f, text="", foreground="#666")
         self.gender_hint.grid(row=r, column=1, sticky="w")
         self.info_lbl = ttk.Label(f, text="", foreground="#666")
@@ -786,6 +789,25 @@ class App(tk.Tk):
         if key not in self._icon_photos:
             self._icon_photos[key] = self._photo(self.gd.icon_png(pk.species, female)) or self.blank_icon
         return self._icon_photos[key]
+
+    def preview_sprite(self):
+        """Show the sprite for what's picked in the editor right now (before Apply)."""
+        if self.current is None:
+            return
+        try:
+            species = self.w_species.get_id()
+        except ValueError:
+            return
+        if not 0 < species < len(self.gd.species):
+            return
+        female = self.w_gender.get().startswith("Female")
+        png = self.gd.sprite_png(species, self.v_shiny.get(), female)
+        self._sprite_photo = self._photo(png)
+        self.sprite_lbl.config(image=self._sprite_photo or "", text="" if png else "(no sprite)")
+        p = self.gd.personal_for(species, 0)
+        if p:
+            self.ability_hint.config(text="Species abilities: " + " / ".join(self.gd.ability_name(a) for a in p.abilities))
+            self.update_gender_hint(p)
 
     def show_sprite(self, pk):
         if pk is None or pk.is_empty or pk.is_egg:
