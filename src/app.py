@@ -162,6 +162,198 @@ class SlotList(ttk.Treeview):
         super().see(str(i))
 
 
+class AddItemsDialog(tk.Toplevel):
+    """Pick items from the whole item list (icons, search, pocket filter, sorting) and add them to the bag."""
+    SORTS = ("A–Z", "Z–A", "Item number", "Pocket, then A–Z")
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app, gd = app, app.gd
+        self.title("Add items to the bag")
+        self.transient(app)
+        self.geometry("760x620+%d+%d" % (app.winfo_rootx() + 80, app.winfo_rooty() + 60))
+        self.minsize(640, 460)
+        self.items = [(i, gd.item_label(i)) for i, n in enumerate(gd.items)
+                      if i > 0 and n and n != "???"]
+        self.last_pocket = None
+
+        bar = ttk.Frame(self, padding=(8, 8, 8, 0))
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Search").pack(side="left")
+        self.v_search = tk.StringVar()
+        search = ttk.Entry(bar, textvariable=self.v_search, width=24)
+        search.pack(side="left", padx=(4, 12))
+        ttk.Label(bar, text="Pocket").pack(side="left")
+        self.w_pocket = ttk.Combobox(bar, state="readonly", width=14,
+                                     values=["All pockets"] + [p[0] for p in POCKETS])
+        self.w_pocket.current(app.pocket.current() + 1)
+        self.w_pocket.pack(side="left", padx=(4, 12))
+        ttk.Label(bar, text="Sort").pack(side="left")
+        self.w_sort = ttk.Combobox(bar, state="readonly", width=15, values=self.SORTS)
+        self.w_sort.current(0)
+        self.w_sort.pack(side="left", padx=4)
+        self.v_hide_owned = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Hide items I have", variable=self.v_hide_owned,
+                        command=self.refresh).pack(side="left", padx=(12, 0))
+
+        mid = ttk.Frame(self, padding=8)
+        mid.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(mid, columns=("pocket", "have"), show="tree headings",
+                                 style="Bag.Treeview", selectmode="extended")
+        self.tree.heading("#0", text="Item", command=lambda: self._sort_by("A–Z"))
+        self.tree.heading("pocket", text="Pocket", command=lambda: self._sort_by("Pocket, then A–Z"))
+        self.tree.heading("have", text="In bag")
+        self.tree.column("#0", width=400)
+        self.tree.column("pocket", width=120)
+        self.tree.column("have", width=70, anchor="e")
+        sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+
+        bottom = ttk.Frame(self, padding=(8, 0, 8, 8))
+        bottom.pack(fill="x")
+        self.icon_lbl = ttk.Label(bottom, image=app.blank_icon)
+        self.icon_lbl.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 8))
+        self.name_lbl = ttk.Label(bottom, text="Pick one or more items (Ctrl/Shift-click to pick several)",
+                                  font=("Segoe UI", 10, "bold"))
+        self.name_lbl.grid(row=0, column=1, columnspan=5, sticky="w")
+        self.desc_lbl = ttk.Label(bottom, text="", foreground="#666", wraplength=700, justify="left")
+        self.desc_lbl.grid(row=1, column=1, columnspan=5, sticky="w")
+        ttk.Label(bottom, text="Quantity to add").grid(row=2, column=1, sticky="w", pady=(10, 0))
+        self.w_qty = ttk.Spinbox(bottom, from_=1, to=999, width=7)
+        self.w_qty.set(1)
+        self.w_qty.grid(row=2, column=2, sticky="w", padx=4, pady=(10, 0))
+        ttk.Button(bottom, text="Max", width=5, command=lambda: self.w_qty.set(999)).grid(
+            row=2, column=3, sticky="w", pady=(10, 0))
+        self.add_btn = ttk.Button(bottom, text="Add to bag  (Enter)", command=self.add_selected)
+        self.add_btn.grid(row=2, column=4, sticky="e", padx=(24, 4), pady=(10, 0))
+        ttk.Button(bottom, text="Close  (Esc)", command=self.close).grid(row=2, column=5, sticky="e", pady=(10, 0))
+        bottom.columnconfigure(4, weight=1)
+        self.status = ttk.Label(bottom, text="", foreground="#1a7f37")
+        self.status.grid(row=3, column=1, columnspan=5, sticky="w", pady=(6, 0))
+
+        self.v_search.trace_add("write", lambda *a: self.refresh())
+        self.w_pocket.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+        self.w_sort.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_info())
+        self.tree.bind("<Double-1>", lambda e: self.add_selected())
+        self.bind("<Return>", lambda e: self.add_selected())
+        self.bind("<Escape>", lambda e: self.close())
+        search.bind("<Down>", lambda e: self._focus_list())
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.refresh()
+        search.focus_set()
+        self.grab_set()
+
+    def _sort_by(self, how):
+        self.w_sort.set(how)
+        self.refresh()
+
+    def _focus_list(self):
+        kids = self.tree.get_children()
+        if kids:
+            self.tree.focus_set()
+            if not self.tree.selection():
+                self.tree.selection_set(kids[0])
+            self.tree.focus(self.tree.selection()[0])
+
+    def refresh(self):
+        app = self.app
+        keep = set(self.tree.selection())
+        self.tree.delete(*self.tree.get_children())
+        text = self.v_search.get().strip().lower()
+        pk = self.w_pocket.current() - 1  # -1 = all
+        hide = self.v_hide_owned.get()
+        have = {}
+        for p in range(len(POCKETS)):
+            for i, q in app.save.get_pocket(p):
+                have[i] = have.get(i, 0) + q
+        rows = [(i, lbl) for i, lbl in self.items
+                if (not text or text in lbl.lower() or text == str(i))
+                and (pk < 0 or app.pocket_of(i) == pk)
+                and not (hide and have.get(i))]
+        how = self.w_sort.get()
+        if how == "Item number":
+            rows.sort()
+        elif how == "Pocket, then A–Z":
+            rows.sort(key=lambda r: (app.pocket_of(r[0]), natural_key(r[1])))
+        else:
+            rows.sort(key=lambda r: natural_key(r[1]), reverse=(how == "Z–A"))
+        for i, lbl in rows:
+            self.tree.insert("", "end", iid=str(i), text="  " + lbl, image=app.item_icon(i),
+                             values=(POCKETS[app.pocket_of(i)][0], have.get(i, "") or ""))
+        sel = [k for k in keep if self.tree.exists(k)]
+        if sel:
+            self.tree.selection_set(sel)
+            self.tree.see(sel[0])
+        self.show_info()
+
+    def selected(self):
+        return [int(k) for k in self.tree.selection()]
+
+    def show_info(self):
+        sel = self.selected()
+        app = self.app
+        if not sel:
+            self.icon_lbl.config(image=app.blank_icon)
+            self.name_lbl.config(text="Pick one or more items (Ctrl/Shift-click to pick several)")
+            self.desc_lbl.config(text="")
+        elif len(sel) == 1:
+            i = sel[0]
+            self.icon_lbl.config(image=app.item_icon(i))
+            self.name_lbl.config(text="%s   ·   %s pocket" % (app.gd.item_label(i), POCKETS[app.pocket_of(i)][0]))
+            self.desc_lbl.config(text=app.item_desc_text(i))
+        else:
+            self.icon_lbl.config(image=app.item_icon(sel[0]))
+            self.name_lbl.config(text="%d items selected" % len(sel))
+            self.desc_lbl.config(text=", ".join(app.gd.item_label(i) for i in sel[:12]) + (" …" if len(sel) > 12 else ""))
+
+    def add_selected(self):
+        sel = self.selected()
+        if not sel:
+            return
+        try:
+            qty = int(self.w_qty.get())
+            if not 1 <= qty <= 999:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Add items", "Quantity must be a number from 1 to 999.", parent=self)
+            return
+        done, errors = [], []
+        for i in sel:
+            try:
+                p, new = self.app.bag_give(i, qty)
+            except ValueError as e:
+                errors.append(str(e))
+                continue
+            self.last_pocket = (p, i)
+            done.append("%s ×%d" % (self.app.gd.item_label(i), new))
+        if done:
+            self.app.mark("Added %d item%s to the bag." % (len(done), "" if len(done) == 1 else "s"))
+            self.status.config(text="In bag now: " + ", ".join(done[:6]) + (" …" if len(done) > 6 else ""))
+            self.refresh()
+        if errors:
+            messagebox.showerror("Add items", "\n".join(sorted(set(errors))), parent=self)
+
+    def close(self):
+        app = self.app
+        self.grab_release()
+        self.destroy()
+        if self.last_pocket:  # show where the last item went
+            p, item = self.last_pocket
+            app.pocket.current(p)
+            app.v_bag_filter.set("")
+            app.refresh_bag()
+            for n, (i, q) in enumerate(app.save.get_pocket(p)):
+                if i == item:
+                    app.bag_tree.selection_set(str(n))
+                    app.bag_tree.see(str(n))
+                    break
+        else:
+            app.refresh_bag()
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -548,30 +740,30 @@ class App(tk.Tk):
         self.bag_tree.bind("<<TreeviewSelect>>", lambda e: self.on_bag_select())
         self.bag_tree.bind("<Delete>", lambda e: self.bag_remove())
         self.bag_tree.bind("<Double-1>", lambda e: (self.w_bag_qty.focus_set(), self.w_bag_qty.selection_range(0, "end")))
+        self.bag_tree.bind("<Insert>", lambda e: self.add_items_dialog())
 
         right = ttk.Frame(self.bag_tab, padding=12)
         right.pack(side="left", fill="y")
-        self.bag_icon_lbl = ttk.Label(right)
-        self.bag_icon_lbl.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 8))
-        ttk.Label(right, text="Item").grid(row=0, column=1, sticky="w")
-        self.w_bag_item = SearchCombo(right, self.item_entries, 32)
-        self.w_bag_item.grid(row=0, column=2, columnspan=2, pady=2, sticky="w")
-        self.w_bag_item.bind("<<ComboboxSelected>>", lambda e: self.show_bag_item_info(), add="+")
-        self.w_bag_item.bind("<FocusOut>", lambda e: self.show_bag_item_info(), add="+")
-        ttk.Label(right, text="Quantity").grid(row=1, column=1, sticky="w")
-        self.w_bag_qty = ttk.Spinbox(right, from_=1, to=999, width=8)
-        self.w_bag_qty.grid(row=1, column=2, sticky="w", pady=2)
-        self.w_bag_qty.bind("<Return>", lambda e: self.bag_update() if self.bag_tree.selection() else self.bag_add())
-        ttk.Button(right, text="Max", width=5,
-                   command=lambda: self._setw(self.w_bag_qty, POCKETS[self.pocket.current()][3])).grid(row=1, column=3, sticky="w")
+        ttk.Button(right, text="＋  Add items…   (Ins)", command=self.add_items_dialog).grid(
+            row=0, column=0, columnspan=4, sticky="ew", ipady=4, pady=(0, 14))
+        self.bag_icon_lbl = ttk.Label(right, image=self.blank_icon)
+        self.bag_icon_lbl.grid(row=1, column=0, sticky="nw", padx=(0, 8))
+        self.bag_item_name = ttk.Label(right, text="Select an item in the list", font=("Segoe UI", 11, "bold"))
+        self.bag_item_name.grid(row=1, column=1, columnspan=3, sticky="w")
         self.bag_desc = ttk.Label(right, text="", foreground="#666", wraplength=330, justify="left")
-        self.bag_desc.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 4))
-        ttk.Button(right, text="Update selected", command=self.bag_update).grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 2))
-        ttk.Button(right, text="Add as new item", command=self.bag_add).grid(row=4, column=0, columnspan=4, sticky="ew", pady=2)
-        ttk.Button(right, text="Remove selected  (Del)", command=self.bag_remove).grid(row=5, column=0, columnspan=4, sticky="ew", pady=2)
-        ttk.Label(right, text="Tips: double-click an item to edit its quantity, press Enter to\n"
-                              "apply. Put items in the pocket the game expects (e.g. TMs in\n"
-                              "TMs & HMs), or they may not show.",
+        self.bag_desc.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 8))
+        ttk.Label(right, text="Quantity").grid(row=3, column=0, columnspan=2, sticky="w")
+        self.w_bag_qty = ttk.Spinbox(right, from_=1, to=999, width=8)
+        self.w_bag_qty.grid(row=3, column=2, sticky="w", pady=2)
+        self.w_bag_qty.bind("<Return>", lambda e: self.bag_update())
+        ttk.Button(right, text="Max", width=5,
+                   command=lambda: self._setw(self.w_bag_qty, POCKETS[self.pocket.current()][3])).grid(row=3, column=3, sticky="w")
+        ttk.Button(right, text="Update quantity  (Enter)", command=self.bag_update).grid(
+            row=4, column=0, columnspan=4, sticky="ew", pady=(8, 2))
+        ttk.Button(right, text="Remove from bag  (Del)", command=self.bag_remove).grid(
+            row=5, column=0, columnspan=4, sticky="ew", pady=2)
+        ttk.Label(right, text="Tips: double-click an item to edit its quantity.\n"
+                              "New items go into the right pocket automatically.",
                   foreground="#666").grid(row=6, column=0, columnspan=4, sticky="w", pady=12)
 
     def _build_currency_tab(self):
@@ -1399,24 +1591,25 @@ class App(tk.Tk):
         if keep is not None and self.bag_tree.exists(str(keep)):
             self.bag_tree.selection_set(str(keep))
             self.bag_tree.see(str(keep))
+        else:
+            self.show_bag_item_info(0)
 
     def on_bag_select(self):
         sel = self.bag_tree.selection()
         if not sel:
+            self.show_bag_item_info(0)
             return
         item, qty = self.save.get_pocket(self.pocket.current())[int(sel[0])]
-        self.w_bag_item.set_id(item, self.gd.item_label(item))
         self._setw(self.w_bag_qty, qty)
-        self.show_bag_item_info()
+        self.show_bag_item_info(item)
 
-    def show_bag_item_info(self):
-        try:
-            item = self.w_bag_item.get_id()
-        except ValueError:
-            item = 0
+    def item_desc_text(self, item):
+        return self.gd.item_desc[item].replace("\n", " ") if 0 < item < len(self.gd.item_desc) else ""
+
+    def show_bag_item_info(self, item):
         self.bag_icon_lbl.config(image=self.item_icon(item) if item else self.blank_icon)
-        desc = self.gd.item_desc[item] if 0 < item < len(self.gd.item_desc) else ""
-        self.bag_desc.config(text=desc.replace("\n", " "))
+        self.bag_item_name.config(text=self.gd.item_label(item) if item else "Select an item in the list")
+        self.bag_desc.config(text=self.item_desc_text(item))
 
     def bag_sort(self, how):
         """Reorder the pocket in the save: A-Z (numbers in names sort naturally) or by quantity."""
@@ -1449,33 +1642,44 @@ class App(tk.Tk):
         self.refresh_bag(keep)
         self.mark("Bag updated.")
 
-    def _bag_values(self):
-        item = self.w_bag_item.get_id()
-        if item == 0:
-            raise ValueError("Pick an item.")
-        maxq = POCKETS[self.pocket.current()][3]
-        return item, self._int(self.w_bag_qty, 1, maxq, "Quantity")
-
     def bag_update(self):
         sel = self.bag_tree.selection()
         if not sel:
             return
 
         def fn(items):
-            items[int(sel[0])] = list(self._bag_values())
+            items[int(sel[0])][1] = self._int(self.w_bag_qty, 1, POCKETS[self.pocket.current()][3], "Quantity")
             return int(sel[0])
         self._bag_edit(fn)
 
-    def bag_add(self):
-        def fn(items):
-            item, qty = self._bag_values()
-            for n, it in enumerate(items):
-                if it[0] == item:
-                    it[1] = qty
-                    return n
-            items.append([item, qty])
-            return len(items) - 1
-        self._bag_edit(fn)
+    def pocket_of(self, item):
+        ip = getattr(self.gd, "item_pocket", [])
+        return ip[item] if item < len(ip) else 0
+
+    def bag_give(self, item, qty):
+        """Add qty of item to its pocket (topping up an existing stack, capped at the pocket max).
+        Returns (pocket, new quantity). Raises ValueError if the pocket is full."""
+        p = self.pocket_of(item)
+        name, _, slots, maxq = POCKETS[p]
+        items = self.save.get_pocket(p)
+        for it in items:
+            if it[0] == item:
+                it[1] = min(maxq, it[1] + qty)
+                new = it[1]
+                break
+        else:
+            if len(items) >= slots:
+                raise ValueError("The %s pocket is full (%d items)." % (name, slots))
+            new = min(maxq, qty)
+            items.append([item, new])
+        self.save.set_pocket(p, items)
+        return p, new
+
+    def add_items_dialog(self):
+        if not self.save:
+            messagebox.showinfo("Bag", "Open a save first.")
+            return
+        AddItemsDialog(self)
 
     def bag_remove(self):
         sel = self.bag_tree.selection()

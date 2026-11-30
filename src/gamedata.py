@@ -11,6 +11,8 @@ PERSONAL_NARC = "a/0/1/6"
 MOVES_NARC = "a/0/2/1"
 TXT_ITEM_DESC, TXT_MOVE_DESC = 63, 402
 ITEM_ICON_NARC = "a/0/2/5"  # item icons: (RGCN, RLCN) pairs
+ITEM_DATA_NARC = "a/0/2/4"  # 36-byte item records
+ITEM_POCKET_MAP = {0: 0, 1: 3, 2: 2, 3: 4, 4: 1}  # ROM pocket id -> save5.POCKETS index
 # The hack's new items (639+) use new icon files in item order starting at 1029. That
 # holds through item 823 (checked by eye); later items are skipped rather than guessed.
 NEW_ITEM_FIRST, NEW_ITEM_LAST, NEW_ICON_FIRST = 639, 823, 1029
@@ -99,6 +101,11 @@ class GameData:
             move_data = rom.narc(MOVES_NARC)
             self.move_type = [m[0] if m else 0 for m in move_data]
             self.move_power = [m[3] if len(m) > 3 else 0 for m in move_data]
+            try:  # bag pocket of each item (bits 7-10 of u16 at 0x08), as an index into save5.POCKETS
+                self.item_pocket = [ITEM_POCKET_MAP.get((struct.unpack_from("<H", d, 8)[0] >> 7) & 0xF, 0)
+                                    if len(d) >= 10 else 0 for d in rom.narc(ITEM_DATA_NARC)]
+            except Exception:
+                self.item_pocket = []
             try:
                 self.item_icon_files = rom.narc(ITEM_ICON_NARC)
             except Exception:
