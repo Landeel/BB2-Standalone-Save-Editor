@@ -132,7 +132,9 @@ main { flex: 1; width: 100%; max-width: 1400px; margin: 0 auto; padding: 18px; }
 .grid4 input:not(.num):not([type=checkbox]), .grid4 select { width: 100%; }
 .span3 { grid-column: span 3; }
 .hint { color: var(--muted); font-size: 12px; min-height: 1em; }
-.moves { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 6px 10px; align-items: center; }
+.moves { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto; gap: 6px 10px; align-items: center; }
+.moves .ppups { width: 56px; }
+.moves input.num { width: 64px; }
 .moves label { color: var(--body); }
 .moves .ppmax { color: var(--muted); font-size: 12px; min-width: 40px; }
 .stats-wrap { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
@@ -231,6 +233,6 @@ img:not([src]) { visibility: hidden; }
   .slots, .bag-side { position: static; }
   .grid4 { grid-template-columns: auto minmax(0, 1fr); }
   .span3 { grid-column: span 1; }
-  .moves { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .moves { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
   .moves .ppmax { display: none; }
 }

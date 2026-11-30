@@ -711,15 +711,25 @@ class App(tk.Tk):
 
         ttk.Separator(f).grid(row=r, column=0, columnspan=5, sticky="ew", pady=6)
         r += 1
-        self.w_moves, self.w_pp, self.pp_max_lbls = [], [], []
+        self.w_moves, self.w_pp, self.w_ppups, self.pp_max_lbls = [], [], [], []
         self.shown_moves = [0, 0, 0, 0]  # move ids currently in the editor, to spot changes
-        self.editing_ppups = [0, 0, 0, 0]
+        self.editing_ppups = [0, 0, 0, 0]  # PP Ups last shown per slot, to spot changes
         for i in range(4):
             combo = row("Move %d" % (i + 1), SearchCombo(f, self.move_entries))
             for ev in ("<<ComboboxSelected>>", "<FocusOut>", "<Return>"):
                 combo.bind(ev, lambda e, i=i: self.on_move_changed(i), add="+")
             self.w_moves.append(combo)
-            self.w_pp.append(row("PP", ttk.Spinbox(f, from_=0, to=99, width=6), 2))
+            ppbox = ttk.Frame(f)
+            pp = ttk.Spinbox(ppbox, from_=0, to=99, width=5)
+            pp.pack(side="left")
+            ttk.Label(ppbox, text="PP Ups").pack(side="left", padx=(10, 4))
+            ups = ttk.Combobox(ppbox, state="readonly", width=2, values=["0", "1", "2", "3"])
+            ups.set("0")
+            ups.pack(side="left")
+            ups.bind("<<ComboboxSelected>>", lambda e, i=i: self.on_ppups_changed(i))
+            row("PP", ppbox, 2)
+            self.w_pp.append(pp)
+            self.w_ppups.append(ups)
             lbl = ttk.Label(f, text="", foreground="#666")
             lbl.grid(row=r, column=4, sticky="w")
             self.pp_max_lbls.append(lbl)
@@ -750,6 +760,7 @@ class App(tk.Tk):
         ttk.Button(side, text="Max all IVs", command=lambda: [self._setw(w, 31) for w in self.w_iv]).pack(fill="x")
         ttk.Button(side, text="Clear EVs", command=lambda: [self._setw(w, 0) for w in self.w_ev]).pack(fill="x", pady=4)
         ttk.Button(side, text="Refill PP", command=self.refill_pp).pack(fill="x")
+        ttk.Button(side, text="Max PP Ups", command=self.max_ppups).pack(fill="x", pady=4)
         hp = ttk.Frame(grid)
         hp.grid(row=1, column=5, rowspan=6, padx=(4, 0), sticky="n")
         ttk.Label(hp, text="Hidden Power IVs").pack(anchor="w")
@@ -1512,6 +1523,8 @@ class App(tk.Tk):
         self.update_gender_hint(p)
         self.editing_ppups = [pk.get_ppup(i) for i in range(4)]
         for i in range(4):
+            self.w_ppups[i].set(str(pk.get_ppup(i)))
+        for i in range(4):
             m = pk.get_move(i)
             self.w_moves[i].set_id(m, gd.move_name(m) if m else "(none)")
             self._setw(self.w_pp[i], pk.get_pp(i))
@@ -1562,9 +1575,45 @@ class App(tk.Tk):
                  255: "This species is genderless"}.get(p.gender, "")
         self.gender_hint.config(text=fixed)
 
+    def _ppups(self, i):
+        try:
+            return max(0, min(3, int(self.w_ppups[i].get())))
+        except ValueError:
+            return 0
+
     def _pp_max_for(self, i, move):
-        ppups = self.editing_ppups[i] if move == self.shown_moves[i] else 0
-        return self.gd.max_pp(move, ppups)
+        return self.gd.max_pp(move, self._ppups(i))
+
+    def on_ppups_changed(self, i):
+        """New PP Ups: if PP was full (or is now too high), make it the new max."""
+        try:
+            m = self.w_moves[i].get_id()
+        except ValueError:
+            return
+        if not m:
+            self.w_ppups[i].set("0")
+        old_max = self.gd.max_pp(m, self.editing_ppups[i])
+        new_max = self._pp_max_for(i, m)
+        try:
+            pp = int(self.w_pp[i].get())
+        except ValueError:
+            pp = old_max
+        if pp >= old_max or pp > new_max:
+            self._setw(self.w_pp[i], new_max)
+        self.editing_ppups[i] = self._ppups(i)
+        self.update_pp_max(i)
+
+    def max_ppups(self):
+        for i in range(4):
+            try:
+                m = self.w_moves[i].get_id()
+            except ValueError:
+                continue
+            if m:
+                self.w_ppups[i].set("3")
+                self.on_ppups_changed(i)
+                self._setw(self.w_pp[i], self._pp_max_for(i, m))
+        self.status.set("PP Ups set to 3 and PP filled. Click Apply to keep them.")
 
     def update_pp_max(self, i):
         try:
@@ -1592,6 +1641,7 @@ class App(tk.Tk):
             return
         if m != self.shown_moves[i]:
             self.editing_ppups[i] = 0  # the game resets PP Ups when a move is replaced
+            self.w_ppups[i].set("0")
             self.shown_moves[i] = m
             self._setw(self.w_pp[i], self.gd.max_pp(m))
         self.update_pp_max(i)
@@ -1645,11 +1695,11 @@ class App(tk.Tk):
             for m in range(4):
                 move = self.w_moves[m].get_id()
                 pp = self._int(self.w_pp[m], 0, 99, "PP")
-                if move != pk.get_move(m):
-                    # new move: PP Ups reset and PP becomes the new move's full PP
-                    pk.set_ppup(m, 0)
-                    pp = gd.max_pp(move)
-                pp = min(pp, gd.max_pp(move, pk.get_ppup(m)))  # never above the move's max
+                ups = self._ppups(m) if move else 0
+                if move != pk.get_move(m) and move != self.shown_moves[m]:
+                    pp = gd.max_pp(move, ups)  # a new move starts with full PP
+                pk.set_ppup(m, ups)
+                pp = min(pp, gd.max_pp(move, ups))  # never above the move's max
                 pk.set_move(m, move)
                 pk.set_pp(m, pp)
             ev_total = 0

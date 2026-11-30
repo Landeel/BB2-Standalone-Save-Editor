@@ -277,16 +277,21 @@
     C.item = new BB2.Combo($("f-item"), L.items, { name: "Held item", icon: itemIcon, onChange: previewSprite, unknown: (id) => gd.itemLabel(id) });
     C.ball = new BB2.Combo($("f-ball"), L.balls, { name: "Ball", icon: (id) => itemIcon([0, ...Array.from({ length: 16 }, (_, i) => i + 1), 492, 493, 494, 495, 496, 497, 498, 499, 576][id]) });
     const mv = $("moves");
-    C.moves = []; S.ppInputs = []; S.ppMax = [];
+    C.moves = []; S.ppInputs = []; S.ppMax = []; S.ppUps = [];
     for (let i = 0; i < 4; i++) {
       const lab = document.createElement("label"); lab.textContent = "Move " + (i + 1);
       const host = document.createElement("div");
       const ppl = document.createElement("label"); ppl.textContent = "PP";
       const pp = Object.assign(document.createElement("input"), { type: "number", min: 0, max: 99, className: "num" });
+      const upl = document.createElement("label"); upl.textContent = "PP Ups";
+      const ups = document.createElement("select");
+      ups.className = "ppups";
+      [0, 1, 2, 3].forEach((n) => ups.appendChild(new Option(n, n)));
+      ups.onchange = () => onPPUpsChanged(i);
       const mx = document.createElement("span"); mx.className = "ppmax";
-      mv.append(lab, host, ppl, pp, mx);
+      mv.append(lab, host, ppl, pp, upl, ups, mx);
       C.moves.push(new BB2.Combo(host, L.moves, { name: "Move " + (i + 1), onChange: () => onMoveChanged(i), unknown: (id) => gd.moveName(id) }));
-      S.ppInputs.push(pp); S.ppMax.push(mx);
+      S.ppInputs.push(pp); S.ppMax.push(mx); S.ppUps.push(ups);
     }
     const tb = $("statRows");
     S.ivIn = []; S.evIn = []; S.statOut = [];
@@ -332,6 +337,7 @@
     $("f-shiny").checked = pk.isShiny;
     $("f-gender").selectedIndex = { "♂": 0, "♀": 1 }[pk.genderSymbol] ?? 2;
     S.editingPPUps = [0, 1, 2, 3].map((i) => pk.getPPUp(i));
+    S.editingPPUps.forEach((v, i) => (S.ppUps[i].value = BB2.clamp(v, 0, 3)));
     for (let i = 0; i < 4; i++) {
       const m = pk.getMove(i);
       C.moves[i].set(m); S.ppInputs[i].value = pk.getPP(i); S.shownMoves[i] = m;
@@ -428,7 +434,26 @@
     updateAbilityHint();
   }
 
-  function ppMaxFor(i, move) { return S.gd.maxPP(move, move === S.shownMoves[i] ? S.editingPPUps[i] : 0); }
+  const ppUpsOf = (i) => BB2.clamp(+S.ppUps[i].value || 0, 0, 3);
+  function ppMaxFor(i, move) { return S.gd.maxPP(move, ppUpsOf(i)); }
+  /** New PP Ups: if PP was full (or is now too high), make it the new max. */
+  function onPPUpsChanged(i) {
+    const m = S.combos.moves[i].tryGet();
+    if (m === null) return;
+    if (!m) S.ppUps[i].value = 0;
+    const oldMax = S.gd.maxPP(m, S.editingPPUps[i]), newMax = ppMaxFor(i, m), pp = parseInt(S.ppInputs[i].value, 10);
+    if (Number.isNaN(pp) || pp >= oldMax || pp > newMax) S.ppInputs[i].value = newMax;
+    S.editingPPUps[i] = ppUpsOf(i);
+    updatePPMax(i);
+  }
+  function maxPPUps() {
+    for (let i = 0; i < 4; i++) {
+      const m = S.combos.moves[i].tryGet();
+      if (!m) continue;
+      S.ppUps[i].value = 3; onPPUpsChanged(i); S.ppInputs[i].value = ppMaxFor(i, m);
+    }
+    status("PP Ups set to 3 and PP filled. Click Apply to keep them.");
+  }
   function updatePPMax(i) {
     const m = S.combos.moves[i].tryGet();
     if (m === null) { S.ppMax[i].textContent = ""; return; }
@@ -443,7 +468,7 @@
   function onMoveChanged(i) {
     const m = S.combos.moves[i].tryGet();
     if (m === null) return;
-    if (m !== S.shownMoves[i]) { S.editingPPUps[i] = 0; S.shownMoves[i] = m; S.ppInputs[i].value = S.gd.maxPP(m); }
+    if (m !== S.shownMoves[i]) { S.editingPPUps[i] = 0; S.ppUps[i].value = 0; S.shownMoves[i] = m; S.ppInputs[i].value = S.gd.maxPP(m); }
     updatePPMax(i);
   }
   function refillPP() {
@@ -505,8 +530,10 @@
       for (let m = 0; m < 4; m++) {
         const move = C.moves[m].get();
         let pp = intOf(S.ppInputs[m], 0, 99, "PP");
-        if (move !== pk.getMove(m)) { pk.setPPUp(m, 0); pp = gd.maxPP(move); }
-        pp = Math.min(pp, gd.maxPP(move, pk.getPPUp(m)));
+        const ups = move ? ppUpsOf(m) : 0;
+        if (move !== pk.getMove(m) && move !== S.shownMoves[m]) pp = gd.maxPP(move, ups);  // a new move starts with full PP
+        pk.setPPUp(m, ups);
+        pp = Math.min(pp, gd.maxPP(move, ups));
         pk.setMove(m, move); pk.setPP(m, pp);
       }
       let evTotal = 0;
@@ -895,6 +922,7 @@
     $("btnMaxIV").onclick = () => { S.ivIn.forEach((x) => (x.value = 31)); updateHPLabel(); showStatsFromForm(); };
     $("btnClearEV").onclick = () => { S.evIn.forEach((x) => (x.value = 0)); showStatsFromForm(); };
     $("btnRefillPP").onclick = refillPP;
+    $("btnMaxPPUps").onclick = maxPPUps;
     $("hpPreset").onchange = applyHPPreset;
 
     // Bag tab
