@@ -594,6 +594,8 @@ class App(tk.Tk):
                         command=self.toggle_level_cap).pack(side="left")
         self.cap_lbl = ttk.Label(cap_row, text="", foreground="#a05000")
         self.cap_lbl.pack(side="left", padx=10)
+        ttk.Label(cap_row, text="Created by MRLN", foreground="#3a6ea5",
+                  font=("Segoe UI", 9, "bold italic")).pack(side="right", padx=(0, 4))
         self.v_auto_update = tk.BooleanVar(value=self.cfg.get("auto_update", "1") == "1")
         ttk.Checkbutton(top, text="Check for updates at startup", variable=self.v_auto_update,
                         command=self.toggle_auto_update).pack(side="right")

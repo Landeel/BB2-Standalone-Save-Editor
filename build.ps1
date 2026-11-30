@@ -16,11 +16,11 @@ VSVersionInfo(
                     fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
-      StringStruct('CompanyName', 'Landeel'),
+      StringStruct('CompanyName', 'MRLN'),
       StringStruct('FileDescription', 'BB2 Editor - save editor for the Boundless Black 2 ROM hack'),
       StringStruct('FileVersion', '$ver'),
       StringStruct('InternalName', 'BB2Editor'),
-      StringStruct('LegalCopyright', 'Open source - github.com/Landeel/BB2-Standalone-Save-Editor'),
+      StringStruct('LegalCopyright', 'Created by MRLN - github.com/Landeel/BB2-Standalone-Save-Editor'),
       StringStruct('OriginalFilename', 'BB2Editor.exe'),
       StringStruct('ProductName', 'BB2 Editor'),
       StringStruct('ProductVersion', '$ver')])]),

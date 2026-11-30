@@ -75,6 +75,7 @@ textarea { width: 100%; font-family: Consolas, monospace; resize: vertical; }
 .brand b { display: block; font-size: 16px; }
 .brand small { color: var(--muted); font-size: 11px; }
 .trainer { color: var(--body); font-size: 13px; }
+.credit { color: var(--ice); font-weight: 600; font-style: italic; letter-spacing: .02em; }
 .trainer b { color: var(--fg); }
 .capbox { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 
