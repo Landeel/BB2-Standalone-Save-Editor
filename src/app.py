@@ -48,6 +48,33 @@ STAT_LABELS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"]  # display order
 STAT_DISPLAY_TO_STORE = [0, 1, 2, 4, 5, 3]                # display index -> PK5 stat index
 GENDER_CHOICES = ["Male ♂", "Female ♀", "Genderless"]
 
+HP_TYPES = ["Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost", "Steel",
+            "Fire", "Water", "Grass", "Electric", "Psychic", "Ice", "Dragon", "Dark"]
+
+
+def hidden_power(ivs):
+    """ivs in PK5 store order (HP, Atk, Def, Spe, SpA, SpD) -> (type index, base power)."""
+    t = sum((iv & 1) << i for i, iv in enumerate(ivs))
+    p = sum(((iv >> 1) & 1) << i for i, iv in enumerate(ivs))
+    return t * 15 // 63, p * 40 // 63 + 30
+
+
+def best_hp_spreads():
+    """For each Hidden Power type, the 30/31 IV spread (store order) with the most 31s.
+    Hidden Power is special in Gen 5, so ties keep 31s on SpA, then Spe, HP, SpD, Def, Atk."""
+    priority = [4, 3, 0, 5, 2, 1]  # store indexes, most important first
+    best = {}
+    for mask in range(64):
+        ivs = [31 if mask >> i & 1 else 30 for i in range(6)]
+        t, _ = hidden_power(ivs)
+        key = (sum(ivs), [ivs[i] for i in priority])
+        if t not in best or key > best[t][0]:
+            best[t] = (key, ivs)
+    return {t: v[1] for t, v in best.items()}
+
+
+HP_SPREADS = best_hp_spreads()
+
 
 def labelled(name, i):
     return "%s (%d)" % (name, i)
@@ -324,7 +351,7 @@ class App(tk.Tk):
         self.source.bind("<<ComboboxSelected>>", lambda e: self.refresh_slots())
         self.slot_list = SlotList(left)
         self.slot_list.pack(fill="y", expand=True, pady=4)
-        self.slot_list.bind("<<TreeviewSelect>>", lambda e: self.on_slot_select())
+        self.slot_list.bind("<<TreeviewSelect>>", lambda e: self._on_tree_select())
         btns = ttk.Frame(left)
         btns.pack(fill="x")
         ttk.Button(btns, text="Copy", command=self.copy_slot).pack(side="left", expand=True, fill="x")
@@ -417,6 +444,19 @@ class App(tk.Tk):
         ttk.Button(side, text="Max all IVs", command=lambda: [self._setw(w, 31) for w in self.w_iv]).pack(fill="x")
         ttk.Button(side, text="Clear EVs", command=lambda: [self._setw(w, 0) for w in self.w_ev]).pack(fill="x", pady=4)
         ttk.Button(side, text="Refill PP", command=self.refill_pp).pack(fill="x")
+        hp = ttk.Frame(grid)
+        hp.grid(row=1, column=5, rowspan=6, padx=(4, 0), sticky="n")
+        ttk.Label(hp, text="Hidden Power IVs").pack(anchor="w")
+        self.w_hp_preset = ttk.Combobox(hp, state="readonly", width=16, values=HP_TYPES)
+        self.w_hp_preset.pack(anchor="w")
+        self.w_hp_preset.bind("<<ComboboxSelected>>", lambda e: self.apply_hp_preset())
+        ttk.Label(hp, text="Sets the highest IVs (30/31)\nthat give this type.",
+                  foreground="#666").pack(anchor="w", pady=(2, 8))
+        self.hp_now_lbl = ttk.Label(hp, text="")
+        self.hp_now_lbl.pack(anchor="w")
+        for w in self.w_iv:
+            for ev in ("<KeyRelease>", "<<Increment>>", "<<Decrement>>", "<FocusOut>"):
+                w.bind(ev, lambda e: self.after_idle(self.update_hp_label), add="+")
         r += 1
         ttk.Button(f, text="Apply changes to this Pokémon", command=self.apply_mon).grid(
             row=r, column=0, columnspan=4, sticky="ew", pady=12)
@@ -706,6 +746,14 @@ class App(tk.Tk):
         self.on_slot_select()
         self.mark("Slot cleared.")
 
+    def _on_tree_select(self):
+        # Treeview also fires this (later) for selections made in code; only reload the
+        # editor when the user really moved to another slot, so unapplied edits survive.
+        sel = self.selected_slot()
+        if sel is not None and sel == self.current:
+            return
+        self.on_slot_select()
+
     # ---------------- editor ----------------
     def on_slot_select(self):
         pk = self.get_selected_mon()
@@ -741,6 +789,8 @@ class App(tk.Tk):
             self._setw(self.w_iv[di], pk.get_iv(si))
             self._setw(self.w_ev[di], pk.get_ev(si))
         self.show_stats(pk)
+        self.w_hp_preset.set("")
+        self.update_hp_label()
         if p:
             self.ability_hint.config(text="Species abilities: " + " / ".join(gd.ability_name(a) for a in p.abilities))
         self.info_lbl.config(text="Gender %s   OT %s   PID %08X%s" % (
@@ -753,6 +803,25 @@ class App(tk.Tk):
         stats = self.gd.calc_stats(pk, level_for_exp(p.growth, pk.exp))
         for di, si in enumerate(STAT_DISPLAY_TO_STORE):
             self.stat_lbls[di].config(text=str(stats[si]))
+
+    def apply_hp_preset(self):
+        t = HP_TYPES.index(self.w_hp_preset.get())
+        ivs = HP_SPREADS[t]
+        for di, si in enumerate(STAT_DISPLAY_TO_STORE):
+            self._setw(self.w_iv[di], ivs[si])
+        self.update_hp_label()
+        self.status.set("IVs set for Hidden Power %s. Click Apply to keep them." % HP_TYPES[t])
+
+    def update_hp_label(self):
+        try:
+            ivs = [0] * 6
+            for di, si in enumerate(STAT_DISPLAY_TO_STORE):
+                ivs[si] = max(0, min(31, int(self.w_iv[di].get())))
+        except ValueError:
+            self.hp_now_lbl.config(text="")
+            return
+        t, power = hidden_power(ivs)
+        self.hp_now_lbl.config(text="Current: %s (%d)" % (HP_TYPES[t], power))
 
     def update_gender_hint(self, p):
         if p is None:
