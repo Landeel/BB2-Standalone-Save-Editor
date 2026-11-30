@@ -2,11 +2,14 @@
 import os
 import struct
 from rom import NDSRom, parse_gen5_text
+from gfx import parse_nclr, parse_ncgr, assemble_96, to_png
 
 TEXT_NARC = "a/0/0/2"
 TXT_SPECIES, TXT_MOVES, TXT_ABILITIES, TXT_ITEMS, TXT_NATURES = 90, 403, 374, 64, 27
 PERSONAL_NARC = "a/0/1/6"
 MOVES_NARC = "a/0/2/1"
+SPRITE_NARC = "a/0/0/4"  # battle sprites: 20 files per species (0 front, 1 female front, 18/19 palettes)
+ICON_NARC = "a/0/0/7"    # party icons: 0 = palettes, then 2 files per species from index 8
 
 # Gen 5 stores the ball as a small index; map it to item ids for naming.
 BALL_ITEM_IDS = [0] + list(range(1, 17)) + list(range(492, 500)) + [576]
@@ -82,9 +85,91 @@ class GameData:
             self.natures = parse_gen5_text(texts[TXT_NATURES])[:25]
             self.personal = [Personal(p) for p in rom.narc(PERSONAL_NARC)]
             self.move_pp = [m[5] if len(m) > 5 else 0 for m in rom.narc(MOVES_NARC)]
+            try:
+                self.sprite_files = rom.narc(SPRITE_NARC)
+                self.icon_files = rom.narc(ICON_NARC)
+                self.icon_pals = parse_nclr(self.icon_files[0])
+            except Exception:
+                self.sprite_files = self.icon_files = self.icon_pals = None
         finally:
             rom.close()
         self.balls = [self.item_name(i) if i else "(none)" for i in BALL_ITEM_IDS]
+        self._gfx_cache = {}
+
+    # ---------- graphics ----------
+    # Sprite/icon "blocks" follow the species list, except that Boundless Black 2 put its
+    # new species (internal #710+) after the vanilla extras, 41 blocks further on, and
+    # inserted 45 extra palette files into the sprite archive just before them.
+    @staticmethod
+    def _gfx_block(species):
+        if 1 <= species < 650:
+            return species
+        if species >= 710:
+            return species + 41
+        return None
+
+    def _sprite_file(self, block):
+        return 20 * block + (45 if block >= 751 else 0)
+
+    def sprite_png(self, species, shiny=False, female=False, scale=2):
+        """PNG bytes of the front battle sprite, or None."""
+        key = ("s", species, shiny, female, scale)
+        if key in self._gfx_cache:
+            return self._gfx_cache[key]
+        png = None
+        try:
+            b = self._gfx_block(species)
+            if b is not None and self.sprite_files:
+                f = self._sprite_file(b)
+                img = self.sprite_files[f + 1] if female and self.sprite_files[f + 1] else self.sprite_files[f]
+                w, h, px = assemble_96(img)
+                pal = parse_nclr(self.sprite_files[f + (19 if shiny else 18)])[0]
+                png = to_png(w, h, px, pal, scale)
+        except Exception:
+            png = None
+        self._gfx_cache[key] = png
+        return png
+
+    def icon_png(self, species, female=False):
+        """PNG bytes of the 32x32 party icon (first frame), or None."""
+        key = ("i", species, female)
+        if key in self._gfx_cache:
+            return self._gfx_cache[key]
+        png = None
+        try:
+            b = self._gfx_block(species)
+            if b is not None and self.icon_files:
+                idx = 8 + 2 * b
+                data = self.icon_files[idx + 1] if female and self.icon_files[idx + 1] else self.icon_files[idx]
+                _, _, px = parse_ncgr(data, 32)
+                px = px[:32 * 32]
+                pal = self.icon_pals[self._icon_palette(b, px)]
+                png = to_png(32, 32, px, pal, 1)
+        except Exception:
+            png = None
+        self._gfx_cache[key] = png
+        return png
+
+    def _icon_palette(self, block, px):
+        """The game keeps the icon palette number in a table we haven't located, so pick
+        the icon palette whose colours best match the species' battle-sprite palette."""
+        try:
+            spal = parse_nclr(self.sprite_files[self._sprite_file(block) + 18])[0][1:]
+        except Exception:
+            return 0
+        counts = {}
+        for v in px:
+            if v:
+                counts[v] = counts.get(v, 0) + 1
+        best, best_k = None, 0
+        for k, pal in enumerate(self.icon_pals):
+            score = 0
+            for v, n in counts.items():
+                r, g, b = pal[v]
+                score += n * min((r - R) ** 2 + (g - G) ** 2 + (b - B) ** 2 for R, G, B in spal)
+            if best is None or score < best:
+                best, best_k = score, k
+        return best_k
 
     @staticmethod
     def find_rom(start_dir):

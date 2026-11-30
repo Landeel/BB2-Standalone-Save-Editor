@@ -1,4 +1,5 @@
 """BB2 Editor - a save editor for the Pokemon Black 2 rom hack Boundless Black 2."""
+import base64
 import os
 import re
 import shutil
@@ -83,11 +84,48 @@ class SearchCombo(ttk.Combobox):
         self["values"] = self.all
 
 
+class SlotList(ttk.Treeview):
+    """A Treeview that shows a party icon per row but offers the few Listbox methods the app uses."""
+
+    def __init__(self, master):
+        style = ttk.Style(master)
+        style.configure("Slots.Treeview", rowheight=34, font=("Consolas", 10))
+        super().__init__(master, show="tree", selectmode="browse", style="Slots.Treeview", height=16)
+        self.column("#0", width=300)
+        self._images = []
+
+    def delete(self, first=None, last=None):
+        super().delete(*self.get_children())
+        self._images = []
+
+    def insert(self, where, text, image=None):
+        kw = {"text": text}
+        if image is not None:
+            self._images.append(image)
+            kw["image"] = image
+        return super().insert("", "end", iid=str(self.size()), **kw)
+
+    def size(self):
+        return len(self.get_children())
+
+    def curselection(self):
+        return tuple(int(i) for i in self.selection())
+
+    def selection_set(self, i):
+        super().selection_set(str(i))
+
+    def selection_clear(self, *args):
+        super().selection_remove(*self.selection())
+
+    def see(self, i):
+        super().see(str(i))
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("BB2 Editor - Boundless Black 2 save editor")
-        self.geometry("1100x700")
+        self.geometry("1280x760")
         self.minsize(950, 620)
         self.save = None
         self.party = []
@@ -171,14 +209,17 @@ class App(tk.Tk):
         ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w", padding=4).pack(fill="x", side="bottom")
 
     def _build_pk_tab(self):
+        self._icon_photos = {}
+        self._sprite_photo = None
+        self.blank_icon = tk.PhotoImage(width=32, height=32)
         left = ttk.Frame(self.pk_tab)
         left.pack(side="left", fill="y")
         self.source = ttk.Combobox(left, state="readonly", width=28)
         self.source.pack(fill="x")
         self.source.bind("<<ComboboxSelected>>", lambda e: self.refresh_slots())
-        self.slot_list = tk.Listbox(left, width=34, height=30, exportselection=False, font=("Consolas", 10))
+        self.slot_list = SlotList(left)
         self.slot_list.pack(fill="y", expand=True, pady=4)
-        self.slot_list.bind("<<ListboxSelect>>", lambda e: self.on_slot_select())
+        self.slot_list.bind("<<TreeviewSelect>>", lambda e: self.on_slot_select())
         btns = ttk.Frame(left)
         btns.pack(fill="x")
         ttk.Button(btns, text="Copy", command=self.copy_slot).pack(side="left", expand=True, fill="x")
@@ -188,6 +229,11 @@ class App(tk.Tk):
         f = ttk.Frame(self.pk_tab, padding=(12, 0))
         f.pack(side="left", fill="both", expand=True)
         self.form = f
+        box = ttk.Frame(f, width=200, height=200, relief="groove")
+        box.grid(row=0, column=5, rowspan=9, sticky="n", padx=(12, 0))
+        box.pack_propagate(False)
+        self.sprite_lbl = ttk.Label(box, anchor="center")
+        self.sprite_lbl.pack(fill="both", expand=True)
         r = 0
 
         def row(label, widget, col=0):
@@ -437,6 +483,29 @@ class App(tk.Tk):
             self.destroy()
 
     # ---------------- slots ----------------
+    # ---------------- sprites ----------------
+    @staticmethod
+    def _photo(png):
+        return tk.PhotoImage(data=base64.b64encode(png).decode("ascii")) if png else None
+
+    def icon_for(self, pk):
+        if pk is None or pk.is_empty or pk.is_egg:
+            return self.blank_icon
+        female = pk.gender_symbol == "♀"
+        key = (pk.species, female)
+        if key not in self._icon_photos:
+            self._icon_photos[key] = self._photo(self.gd.icon_png(pk.species, female)) or self.blank_icon
+        return self._icon_photos[key]
+
+    def show_sprite(self, pk):
+        if pk is None or pk.is_empty or pk.is_egg:
+            self._sprite_photo = None
+            self.sprite_lbl.config(image="", text="Egg" if pk is not None and pk.is_egg else "")
+            return
+        png = self.gd.sprite_png(pk.species, pk.is_shiny, pk.gender_symbol == "♀")
+        self._sprite_photo = self._photo(png)
+        self.sprite_lbl.config(image=self._sprite_photo or "", text="" if png else "(no sprite)")
+
     def in_party(self):
         return self.source.current() == 0
 
@@ -444,13 +513,15 @@ class App(tk.Tk):
         self.slot_list.delete(0, "end")
         if self.in_party():
             for i, pk in enumerate(self.party):
-                self.slot_list.insert("end", "%d  %s" % (i + 1, self.describe(pk)))
+                self.slot_list.insert("end", "%d  %s" % (i + 1, self.describe(pk)), self.icon_for(pk))
             if len(self.party) < 6:
-                self.slot_list.insert("end", "%d  -- empty (paste here to add) --" % (len(self.party) + 1))
+                self.slot_list.insert("end", "%d  -- empty (paste here to add) --" % (len(self.party) + 1),
+                                      self.blank_icon)
         else:
             box = self.source.current() - 1
             for i in range(BOX_SLOTS):
-                self.slot_list.insert("end", "%02d %s" % (i + 1, self.describe(self.save.get_box_mon(box, i))))
+                pk = self.save.get_box_mon(box, i)
+                self.slot_list.insert("end", "%02d %s" % (i + 1, self.describe(pk)), self.icon_for(pk))
         if keep is not None and keep < self.slot_list.size():
             self.slot_list.selection_set(keep)
             self.slot_list.see(keep)
@@ -533,6 +604,7 @@ class App(tk.Tk):
     # ---------------- editor ----------------
     def on_slot_select(self):
         pk = self.get_selected_mon()
+        self.show_sprite(pk)
         if pk is None or pk.is_empty:
             self.current = None
             self.info_lbl.config(text="Empty slot. Copy a Pokémon and Paste it here.")
