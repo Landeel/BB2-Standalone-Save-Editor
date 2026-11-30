@@ -40,6 +40,7 @@ def save_config(cfg):
 
 from gamedata import GameData, exp_for_level, level_for_exp  # noqa: E402
 from pk5 import PK5, STAT_NAMES  # noqa: E402
+import smogon  # noqa: E402
 import updater  # noqa: E402
 from save5 import BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX  # noqa: E402
 
@@ -357,6 +358,8 @@ class App(tk.Tk):
         ttk.Button(btns, text="Copy", command=self.copy_slot).pack(side="left", expand=True, fill="x")
         ttk.Button(btns, text="Paste", command=self.paste_slot).pack(side="left", expand=True, fill="x")
         ttk.Button(btns, text="Clear", command=self.clear_slot).pack(side="left", expand=True, fill="x")
+        ttk.Button(left, text="Import Smogon / Showdown set...", command=self.import_set_dialog).pack(
+            fill="x", pady=(4, 0))
 
         f = ttk.Frame(self.pk_tab, padding=(12, 0))
         f.pack(side="left", fill="both", expand=True)
@@ -729,6 +732,218 @@ class App(tk.Tk):
         self.refresh_slots(keep=min(i, self.slot_list.size() - 1))
         self.on_slot_select()
         self.mark("Pasted %s." % self.gd.species_name(self.clipboard.species))
+
+    # ---------------- Smogon / Showdown import ----------------
+    def import_set_dialog(self):
+        if not self.save:
+            return
+        i = self.selected_slot()
+        if i is None:
+            messagebox.showinfo("Import set", "Select the slot to import into first (an empty slot works).")
+            return
+        dlg = tk.Toplevel(self)
+        dlg.title("Import Smogon / Showdown set")
+        dlg.transient(self)
+        dlg.grab_set()
+        frm = ttk.Frame(dlg, padding=12)
+        frm.pack(fill="both", expand=True)
+        cur = self.get_selected_mon()
+        target = ("replace %s" % self.gd.species_name(cur.species)) if cur and not cur.is_empty else "go into this empty slot"
+        ttk.Label(frm, text="Paste a set in Showdown export format. It will %s." % target).pack(anchor="w")
+        txt = tk.Text(frm, width=60, height=14, font=("Consolas", 10))
+        txt.pack(fill="both", expand=True, pady=6)
+        opts = ttk.Frame(frm)
+        opts.pack(fill="x")
+        ttk.Label(opts, text="EVs are:").grid(row=0, column=0, sticky="w")
+        ev_mode = tk.StringVar(value="auto")
+        for c, (val, label) in enumerate((("auto", "Auto-detect"), ("evs", "Normal EVs (0-252)"),
+                                          ("sp", "Champions stat points (0-32)")), start=1):
+            ttk.Radiobutton(opts, text=label, value=val, variable=ev_mode).grid(row=0, column=c, sticky="w", padx=4)
+        ttk.Label(opts, text="Level if the set has none:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        lvl = ttk.Spinbox(opts, from_=1, to=100, width=6)
+        lvl.grid(row=1, column=1, sticky="w", pady=(6, 0))
+        default_lvl = 100
+        if cur and not cur.is_empty:
+            p = self.gd.personal_for(cur.species, cur.form)
+            if p:
+                default_lvl = level_for_exp(p.growth, cur.exp)
+        self._setw(lvl, default_lvl)
+        ttk.Label(frm, text="Megas, Primals and Gigantamax forms are imported as the base Pokémon "
+                            "holding the set's item.", foreground="#666").pack(anchor="w", pady=(8, 0))
+        btns = ttk.Frame(frm)
+        btns.pack(fill="x", pady=(10, 0))
+
+        def go():
+            try:
+                level = self._int(lvl, 1, 100, "Level")
+                pk, notes = self.build_from_set(txt.get("1.0", "end"), cur, ev_mode.get(), level)
+            except ValueError as e:
+                messagebox.showerror("Import set", str(e), parent=dlg)
+                return
+            try:
+                self.put_mon(i, pk)
+            except ValueError as e:
+                messagebox.showerror("Import set", str(e), parent=dlg)
+                return
+            dlg.destroy()
+            self.refresh_slots(keep=min(i, self.slot_list.size() - 1))
+            self.current = None
+            self.on_slot_select()
+            name = self.gd.species_name(pk.species)
+            self.mark("Imported %s." % name)
+            if notes:
+                messagebox.showinfo("Imported %s" % name, "Imported, with these notes:\n\n• " + "\n• ".join(notes))
+        ttk.Button(btns, text="Import", command=go).pack(side="right")
+        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="right", padx=6)
+        txt.focus_set()
+
+    def _template_mon(self):
+        """A Pokemon from this save to base a brand-new one on (keeps OT, ID and game data)."""
+        src = next((p for p in self.party if not p.is_empty), None)
+        if src is None:
+            raise ValueError("Couldn't find a Pokémon in your party to copy trainer details from.")
+        pk = src.copy()
+        pk.as_stored()
+        d = pk.d
+        d[0x16] = 0                      # markings
+        d[0x1E:0x28] = bytes(10)         # contest stats + ribbons set 1
+        d[0x3C:0x40] = bytes(4)          # ribbons set 2
+        d[0x60:0x64] = bytes(4)          # ribbons set 3
+        d[0x40] &= ~0x01                 # fateful encounter
+        d[0x82] = 0                      # Pokerus
+        pk._u32(0x38, pk._u32(0x38) & 0x3FFFFFFF)  # not an egg, not nicknamed
+        import random
+        pk.pid = random.getrandbits(32)
+        return pk
+
+    def build_from_set(self, text, current, ev_mode, default_level):
+        gd = self.gd
+        s = smogon.parse_set(text)
+        notes = []
+        pk = current.copy() if current is not None and not current.is_empty else self._template_mon()
+        pk.as_stored()
+
+        # species (Gen 5 only knows base forms here)
+        valid_sp = lambda i, n: (i < 650 or i >= 710) and n not in ("Egg", "Bad Egg")
+        if not hasattr(self, "_idx"):
+            self._idx = {
+                "species": smogon.NameIndex(gd.species, valid_sp),
+                "items": smogon.NameIndex(gd.items, lambda i, n: n != "???"),
+                "moves": smogon.NameIndex(gd.moves, lambda i, n: not n.startswith("---")),
+                "abilities": smogon.NameIndex(gd.abilities, lambda i, n: n != "--"),
+                "natures": smogon.NameIndex(gd.natures),
+            }
+        idx = self._idx
+        base, battle, regional = smogon.split_species(s["species"] or "")
+        sp, why = idx["species"].find(base)
+        stripped = base
+        while sp is None and "-" in stripped:
+            stripped = stripped.rsplit("-", 1)[0]
+            sp, _ = idx["species"].find(stripped)
+            if sp is not None:
+                notes.append("'%s' imported as %s (that form isn't set automatically)." % (base, gd.species_name(sp)))
+        if sp is None:
+            raise ValueError("Species: %s" % why)
+        if why:
+            notes.append(why)
+        if battle:
+            notes.append("%s is a battle-only form, so it was imported as %s." % (s["species"], gd.species_name(sp)))
+        pk.species = sp
+        p = gd.personal_for(sp, 0)
+        form = 0
+        if regional:
+            if p.form_count == 2:
+                form = 1
+                notes.append("Set the %s form (form 1). Check the sprite/stats look right." % regional.capitalize())
+            else:
+                notes.append("%s form not set automatically; set Form by hand if needed." % regional.capitalize())
+        pk.form = form
+        p = gd.personal_for(sp, form) or p
+
+        # level / exp
+        level = s["level"] or default_level
+        pk.exp = exp_for_level(p.growth, max(1, min(100, level)))
+
+        # item
+        item = 0
+        if s["item"]:
+            item, why = idx["items"].find(s["item"])
+            if item is None:
+                notes.append("Item: %s, so no item was given." % why)
+                item = 0
+            elif why:
+                notes.append("Item: " + why)
+        pk.held_item = item
+
+        # ability (+ hidden ability flag)
+        species_abils = [a for a in p.abilities]
+        if s["ability"]:
+            ab, why = idx["abilities"].find(s["ability"])
+            if ab is None:
+                notes.append("Ability: %s; kept %s." % (why, gd.ability_name(species_abils[0])))
+                ab = species_abils[0]
+            elif why:
+                notes.append("Ability: " + why)
+        else:
+            ab = species_abils[0]
+        if battle and ab not in species_abils:
+            notes.append("%s is the %s form's ability; the base Pokémon got %s instead "
+                         "(it changes ability when it transforms in battle)."
+                         % (gd.ability_name(ab), battle.capitalize(), gd.ability_name(species_abils[0])))
+            ab = species_abils[0]
+        pk.ability = ab
+        pk.hidden_ability = ab == species_abils[2] and ab not in species_abils[:2]
+
+        # nature (Showdown leaves it out for Serious)
+        nat, why = idx["natures"].find(s["nature"] or "Serious")
+        if nat is None:
+            notes.append("Nature: %s; set to Serious." % why)
+            nat, _ = idx["natures"].find("Serious")
+        pk.nature = nat or 0
+
+        # moves
+        for m in range(4):
+            mid = 0
+            if m < len(s["moves"]):
+                mid, why = idx["moves"].find(s["moves"][m])
+                if mid is None:
+                    notes.append("Move %d: %s, left empty." % (m + 1, why))
+                    mid = 0
+                elif why:
+                    notes.append("Move %d: %s" % (m + 1, why))
+            pk.set_move(m, mid)
+            pk.set_ppup(m, 0)
+            pk.set_pp(m, gd.max_pp(mid))
+
+        # EVs / IVs
+        evs, ev_note = smogon.evs_from_set(s["evs"], ev_mode)
+        if ev_note:
+            notes.append(ev_note)
+        for si in range(6):
+            pk.set_ev(si, evs[si])
+        if s["ivs"]:
+            ivs = [s["ivs"].get(si, 31) for si in range(6)]
+        elif s["hp_type"] in HP_TYPES:
+            ivs = HP_SPREADS[HP_TYPES.index(s["hp_type"])]
+            notes.append("IVs set for Hidden Power %s." % s["hp_type"])
+        else:
+            ivs = [31] * 6
+        for si in range(6):
+            pk.set_iv(si, ivs[si])
+
+        # nickname, friendship, gender, shiny
+        nick = s["nickname"] or gd.species_name(sp)
+        pk.nickname = nick[:10]
+        pk.is_nicknamed = bool(s["nickname"]) and nick[:10] != gd.species_name(sp)[:10]
+        pk.friendship = 255 if s["happiness"] is None else max(0, min(255, s["happiness"]))
+        if s["gender"]:
+            pk.set_gender(1 if s["gender"] == "F" else 0, p.gender)
+        if s["shiny"] and not pk.is_shiny:
+            pk.make_shiny()
+        elif not s["shiny"] and pk.is_shiny:
+            pk.pid ^= 0x10000000
+        pk.set_gender_from_ratio(p.gender)
+        return pk, notes
 
     def clear_slot(self):
         i = self.selected_slot()
