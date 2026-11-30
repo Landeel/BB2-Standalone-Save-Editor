@@ -4,7 +4,9 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
+import webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -38,6 +40,7 @@ def save_config(cfg):
 
 from gamedata import GameData, exp_for_level, level_for_exp  # noqa: E402
 from pk5 import PK5, STAT_NAMES  # noqa: E402
+import updater  # noqa: E402
 from save5 import BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX  # noqa: E402
 
 ID_RE = re.compile(r"\((\d+)\)\s*$")
@@ -124,7 +127,8 @@ class SlotList(ttk.Treeview):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("BB2 Editor - Boundless Black 2 save editor")
+        updater.cleanup_old()
+        self.title("BB2 Editor v%s - Boundless Black 2 save editor" % updater.APP_VERSION)
         self.geometry("1280x760")
         self.minsize(950, 620)
         self.save = None
@@ -173,6 +177,103 @@ class App(tk.Tk):
                     self.open_save(default)
                     break
 
+        if self.cfg.get("auto_update", "1") == "1":
+            self.after(1500, lambda: self.check_updates(manual=False))
+
+    # ---------------- updates ----------------
+    def _run_bg(self, work, done):
+        """Run work() in a thread and call done(result, error) on the Tk thread."""
+        box = {}
+
+        def runner():
+            try:
+                box["result"] = work()
+            except Exception as e:  # reported via done()
+                box["error"] = e
+
+        t = threading.Thread(target=runner, daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                self.after(150, poll)
+            else:
+                done(box.get("result"), box.get("error"))
+        self.after(150, poll)
+
+    def check_updates(self, manual=True):
+        if manual:
+            self.status.set("Checking GitHub for updates...")
+
+        def done(latest, err):
+            if err:
+                if manual:
+                    messagebox.showerror("Update check", "Couldn't reach GitHub:\n%s" % err)
+                    self.status.set("Update check failed.")
+                return
+            if not updater.is_newer(latest):
+                if manual:
+                    self.status.set("You're on the latest version (v%s)." % updater.APP_VERSION)
+                    messagebox.showinfo("Update check", "You're on the latest version (v%s)." % updater.APP_VERSION)
+                return
+            self.offer_update(latest)
+        self._run_bg(updater.check_latest, done)
+
+    def offer_update(self, latest):
+        notes = latest["notes"].strip()
+        if len(notes) > 700:
+            notes = notes[:700] + "..."
+        msg = "BB2 Editor %s is available (you have v%s).\n\n%s\n\n" % (latest["tag"], updater.APP_VERSION, notes)
+        if not updater.is_frozen():
+            if messagebox.askyesno("Update available", msg + "Open the download page?"):
+                webbrowser.open(latest["page"])
+            return
+        if not messagebox.askyesno("Update available", msg + "Download and install it now? The editor will restart."):
+            return
+        if self.modified:
+            ans = messagebox.askyesnocancel("Unsaved changes", "Save your changes before updating?")
+            if ans is None:
+                return
+            if ans:
+                self.do_save()
+                if self.modified:
+                    return
+        self.status.set("Downloading %s..." % latest["tag"])
+
+        def progress(frac):
+            self.status_text_from_thread = "Downloading %s... %d%%" % (latest["tag"], frac * 100)
+
+        def pump():
+            txt = getattr(self, "status_text_from_thread", None)
+            if txt:
+                self.status.set(txt)
+            if getattr(self, "_downloading", False):
+                self.after(200, pump)
+
+        def done(new_path, err):
+            self._downloading = False
+            if err:
+                self.status.set("Update failed.")
+                if messagebox.askyesno("Update failed", "%s\n\nOpen the download page instead?" % err):
+                    webbrowser.open(latest["page"])
+                return
+            self.status.set("Updated to %s. Restarting..." % latest["tag"])
+            try:
+                updater.relaunch(new_path)
+            except Exception as e:
+                messagebox.showinfo("Updated", "Updated to %s. Please start BB2Editor.exe again.\n(%s)"
+                                    % (latest["tag"], e))
+            self.modified = False
+            self.destroy()
+
+        self._downloading = True
+        pump()
+        self._run_bg(lambda: updater.download_and_install(latest, progress), done)
+
+    def toggle_auto_update(self):
+        self.cfg["auto_update"] = "1" if self.v_auto_update.get() else "0"
+        save_config(self.cfg)
+
     # ---------------- setup ----------------
     def _build_lists(self):
         gd = self.gd
@@ -193,6 +294,10 @@ class App(tk.Tk):
         ttk.Button(top, text="Save as...", command=self.do_save_as).pack(side="left")
         self.trainer_lbl = ttk.Label(top, text="")
         self.trainer_lbl.pack(side="left", padx=16)
+        self.v_auto_update = tk.BooleanVar(value=self.cfg.get("auto_update", "1") == "1")
+        ttk.Checkbutton(top, text="Check for updates at startup", variable=self.v_auto_update,
+                        command=self.toggle_auto_update).pack(side="right")
+        ttk.Button(top, text="Check for updates", command=self.check_updates).pack(side="right", padx=6)
 
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=6)
