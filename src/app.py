@@ -167,6 +167,11 @@ class App(tk.Tk):
         super().__init__()
         updater.cleanup_old()
         self.title("BB2 Editor v%s - Boundless Black 2 save editor" % updater.APP_VERSION)
+        base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets"))
+        try:
+            self.iconbitmap(default=os.path.join(base, "BB2Editor.ico"))
+        except tk.TclError:
+            pass
         self.geometry("1280x760")
         self.minsize(950, 620)
         self.save = None
