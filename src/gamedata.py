@@ -56,9 +56,8 @@ class Personal:
         self.form_count = raw[0x20]
         lo = list(raw[0x18:0x1B])
         hi = [0, 0, 0]
-        if raw[0x39:0x3B] == b"B2":  # hack extension: high bits for abilities > 255
-            mask = raw[0x3B]
-            hi = [(mask >> k) & 1 for k in range(3)]
+        if raw[0x39:0x3B] == b"B2":  # hack extension for abilities > 255: one flag byte per slot at 0x35-0x37
+            hi = [raw[0x35 + k] & 1 for k in range(3)]
         self.abilities = [lo[k] | (hi[k] << 8) for k in range(3)]
 
 

@@ -55,7 +55,8 @@
       this.formSprite = u16(raw, 0x1e);
       const lo = [raw[0x18], raw[0x19], raw[0x1a]];
       let hi = [0, 0, 0];
-      if (raw[0x39] === 0x42 && raw[0x3a] === 0x32) hi = [0, 1, 2].map((k) => (raw[0x3b] >> k) & 1);
+      // Hack extension for abilities > 255: "B2" at 0x39, then one flag byte per slot at 0x35-0x37.
+      if (raw[0x39] === 0x42 && raw[0x3a] === 0x32) hi = [0, 1, 2].map((k) => raw[0x35 + k] & 1);
       this.abilities = lo.map((v, k) => v | (hi[k] << 8));
     }
     get bst() { return this.base.reduce((a, b) => a + b, 0); }
