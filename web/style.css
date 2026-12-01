@@ -236,4 +236,10 @@ img:not([src]) { visibility: hidden; }
   .span3 { grid-column: span 1; }
   .moves { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
   .moves .ppmax { display: none; }
+  /* phones: credits and links sit at the end of the page; only the status line stays pinned */
+  .statusbar { position: static; flex-wrap: wrap; gap: 6px 14px; padding: 10px 12px 58px; }
+  .statusbar .spacer { display: none; }
+  #status { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 7px 12px; background: var(--header);
+            border-top: 1px solid var(--line); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  input, select, textarea { font-size: 16px; }  /* stops iPhone Safari zooming in on tap */
 }
