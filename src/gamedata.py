@@ -3,6 +3,7 @@ import os
 import re
 import struct
 from rom import NDSRom, parse_gen5_text
+from form_names import FORM_NAMES
 from gfx import parse_nclr, parse_ncgr, assemble_96, to_png
 
 TEXT_NARC = "a/0/0/2"
@@ -25,8 +26,13 @@ ITEM_POCKET_MAP = {0: 0, 1: 3, 2: 2, 3: 4, 4: 1}  # ROM pocket id -> save5.POCKE
 # holds through item 823 (checked by eye); later items are skipped rather than guessed.
 NEW_ITEM_FIRST, NEW_ITEM_LAST, NEW_ICON_FIRST = 639, 823, 1029
 VANILLA_FORM_FIRST_BLOCK = 685  # Unown B... (vanilla forms; personal 0x1E is the index)
-FORM_SPRITE_OFFSET = 95       # form sprite block = personal index of the form - 95
 FORM_SPRITE_FIRST_BLOCK = 1127  # first form block (after the last species, 1126)
+UNOWN, ARCEUS, ARCEUS_TYPE_FORMS = 201, 493, 16
+REGION_ADJECTIVES = {"alola": "Alolan", "alolan": "Alolan", "galar": "Galarian", "galarian": "Galarian",
+                     "hisui": "Hisuian", "hisuian": "Hisuian", "paldea": "Paldean", "paldean": "Paldean"}
+# Personal entries 685-709 are the original game's alternate forms; the hack's species run
+# 710-1221 and its alternate forms start at 1222.
+VANILLA_FORMS_FIRST, HACK_SPECIES_FIRST, HACK_FORMS_FIRST = 685, 710, 1222
 SPRITE_NARC = "a/0/0/4"  # battle sprites: 20 files per species (0 front, 1 female front, 18/19 palettes)
 ICON_NARC = "a/0/0/7"    # party icons: 0 = palettes, then 2 files per species from index 8
 
@@ -404,22 +410,80 @@ class GameData:
     def _sprite_file(self, block):
         return 20 * block + (45 if block >= 751 else 0)
 
+    def form_count(self, species):
+        """How many forms (including the normal one) this species has."""
+        if not 0 < species < len(self.personal) or (VANILLA_FORMS_FIRST <= species < HACK_SPECIES_FIRST)                 or species >= HACK_FORMS_FIRST:
+            return 1
+        return max(1, self.personal[species].form_count)
+
+    def form_name(self, species, form):
+        if not form:
+            return self.species_name(species)
+        return FORM_NAMES.get("%d-%d" % (species, form), "Form %d" % form)
+
+    def regional_form(self, species, region):
+        """Form number of e.g. the Hisuian form (region 'hisui' / 'hisuian'), or None."""
+        adj = REGION_ADJECTIVES.get(region.lower(), "")
+        for f, name in self.form_choices(species)[1:]:
+            if adj and name.startswith(adj):
+                return f
+        return None
+
+    def form_choices(self, species):
+        """[(form, name)] for every form this species has; [(0, name)] when it has none."""
+        return [(f, self.form_name(species, f)) for f in range(self.form_count(species))]
+
+    def species_ids(self):
+        """Personal indices that are species (not alternate-form entries or blank slots)."""
+        n = len(self.personal)
+        return [sp for sp in range(1, min(n, HACK_FORMS_FIRST))
+                if sp < VANILLA_FORMS_FIRST or sp >= HACK_SPECIES_FIRST]
+
+    def _vanilla_form_counts(self):
+        """{species: (first form-sprite no., count)} for the original Black 2 forms. Personal 0x1E
+        numbers them (Unown is 0); a species owns the numbers up to the next species' first."""
+        starts = {}
+        for sp in self.species_ids():
+            fs = struct.unpack_from("<H", self.personal[sp].raw, 0x1E)[0]
+            if fs or sp == UNOWN:
+                starts[sp] = fs
+        order = sorted(starts.items(), key=lambda kv: kv[1])
+        out = {}
+        for k, (sp, fs) in enumerate(order):
+            end = order[k + 1][1] if k + 1 < len(order) else 751 - VANILLA_FORM_FIRST_BLOCK
+            out[sp] = (fs, end - fs)
+        return out
+
+    def _build_form_blocks(self):
+        """{(species, form): sprite block}. The hack's form sprites start at block 1127 and follow
+        its form personal entries in order, except forms that have no sprite of their own:
+        Arceus's 16 type forms (recoloured in game) and forms the original game already drew
+        (e.g. Blue-Striped Basculin, Zen Darmanitan)."""
+        table = {}
+        vanilla = self._vanilla_form_counts()
+        for sp, (fs, n) in vanilla.items():
+            for f in range(1, min(n + 1, self.personal[sp].form_count)):
+                table[(sp, f)] = VANILLA_FORM_FIRST_BLOCK + fs + f - 1
+        hack = sorted((self.personal[sp].form_index, sp) for sp in self.species_ids()
+                      if self.personal[sp].form_index >= HACK_FORMS_FIRST and self.personal[sp].form_count > 1)
+        b = FORM_SPRITE_FIRST_BLOCK
+        for _, sp in hack:
+            done = vanilla.get(sp, (0, 0))[1]
+            for f in range(1, self.personal[sp].form_count):
+                if f <= done or (sp == ARCEUS and f <= ARCEUS_TYPE_FORMS):
+                    continue
+                table[(sp, f)] = b
+                b += 1
+        n_files = len(self.sprite_files or [])
+        return {k: v for k, v in table.items() if self._sprite_file(v) + 19 < n_files}
+
     def _form_block(self, species, form):
-        """Sprite block for an alternate form (Mega, G-Max, regional...), or None.
-        The hack stores form sprites in personal-data order: block = personal index - 95."""
-        if not form or species >= len(self.personal):
+        """Sprite block for an alternate form (Mega, G-Max, regional...), or None."""
+        if not form:
             return None
-        p = self.personal[species]
-        if not p.form_index or form >= p.form_count:
-            return None
-        fs = struct.unpack_from("<H", p.raw, 0x1E)[0]
-        if fs:  # original Black 2 forms (Unown, Castform, Deoxys, Rotom...): block 685 + form-sprite no.
-            b = VANILLA_FORM_FIRST_BLOCK + fs + form - 1
-            return b if b < 751 else None
-        b = p.form_index + form - 1 - FORM_SPRITE_OFFSET
-        if b < FORM_SPRITE_FIRST_BLOCK or self._sprite_file(b) + 19 >= len(self.sprite_files or []):
-            return None
-        return b
+        if getattr(self, "_form_blocks", None) is None:
+            self._form_blocks = self._build_form_blocks()
+        return self._form_blocks.get((species, form))
 
     def sprite_png(self, species, shiny=False, female=False, scale=2, form=0):
         """PNG bytes of the front battle sprite, or None. Falls back to the base form."""

@@ -333,7 +333,7 @@
     C.item.set(pk.heldItem);
     C.ball.set(pk.ball);
     $("f-friend").value = pk.friendship;
-    $("f-form").value = pk.form;
+    setFormChoices(pk.species, pk.form);
     $("f-shiny").checked = pk.isShiny;
     $("f-gender").selectedIndex = { "♂": 0, "♀": 1 }[pk.genderSymbol] ?? 2;
     S.editingPPUps = [0, 1, 2, 3].map((i) => pk.getPPUp(i));
@@ -350,6 +350,15 @@
     S.shownSpecies = pk.species;
     previewSprite();
     showStatsFromForm();
+  }
+
+  /** Fill the Form list with this species' forms (Mega, G-Max, regional...) and select one. */
+  function setFormChoices(species, form) {
+    const sel = $("f-form"), ch = S.gd.formChoices(species);
+    if (!(form >= 0 && form < ch.length)) ch.push([BB2.clamp(form | 0, 0, 31), "(unknown form)"]);  // keep, don't lose it
+    sel.replaceChildren(...ch.map(([f, n]) => { const o = document.createElement("option"); o.value = f; o.textContent = `${f} · ${n}`; return o; }));
+    sel.value = String(ch.some(([f]) => f === form) ? form : ch[ch.length - 1][0]);
+    S.formSpecies = species;
   }
 
   /** A PK5 built from the form's current numbers, only for showing stats. */
@@ -386,9 +395,10 @@
     if (S.shownSpecies !== null && species !== S.shownSpecies) {
       const old = gd.speciesName(S.shownSpecies).slice(0, 10), nick = $("f-nick").value.trim();
       if (!nick || nick === old) $("f-nick").value = gd.speciesName(species).slice(0, 10);
-      $("f-form").value = 0;
+      setFormChoices(species, 0);  // forms differ per species
     }
     S.shownSpecies = species;
+    if (S.formSpecies !== species) setFormChoices(species, +$("f-form").value || 0);
     const form = BB2.clamp(parseInt($("f-form").value, 10) || 0, 0, 31);
     const shiny = $("f-shiny").checked, female = $("f-gender").selectedIndex === 1;
     const u = gd.sprite(species, shiny, female, form), img = $("sprite");
@@ -592,8 +602,8 @@
     pk.species = sp;
     let p = gd.personalFor(sp, 0), form = 0;
     if (regional) {
-      const R = regional[0].toUpperCase() + regional.slice(1);
-      if (p.formCount === 2) { form = 1; notes.push(`Set the ${R} form (form 1). Check the sprite/stats look right.`); }
+      const R = regional[0].toUpperCase() + regional.slice(1), f = gd.regionalForm(sp, regional);
+      if (f !== null) { form = f; notes.push(`Set the ${gd.formName(sp, f)} form.`); }
       else notes.push(`${R} form not set automatically; set Form by hand if needed.`);
     }
     pk.form = form;

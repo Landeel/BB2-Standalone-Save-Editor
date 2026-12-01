@@ -689,9 +689,9 @@ class App(tk.Tk):
         self.w_ball = row("Ball", SearchCombo(f, self.ball_entries, 14), 2)
         r += 1
         self.w_friend = row("Friendship", ttk.Spinbox(f, from_=0, to=255, width=6))
-        self.w_form = row("Form", ttk.Spinbox(f, from_=0, to=31, width=6, command=self.preview_sprite), 2)
-        for ev in ("<KeyRelease>", "<FocusOut>", "<Return>"):
-            self.w_form.bind(ev, lambda e: self.preview_sprite(), add="+")
+        self.w_form = row("Form", ttk.Combobox(f, state="readonly", width=24), 2)
+        self.w_form.bind("<<ComboboxSelected>>", lambda e: self.preview_sprite(), add="+")
+        self._form_species = None
         for ev in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
             self.w_item.bind(ev, lambda e: self.preview_sprite(), add="+")
         r += 1
@@ -1089,12 +1089,11 @@ class App(tk.Tk):
             nick = self.w_nick.get().strip()
             if not nick or nick == old:  # not a custom nickname: follow the species
                 self._setw(self.w_nick, gd.species_name(species)[:10])
-            self._setw(self.w_form, 0)  # forms differ per species
+            self.set_form_choices(species, 0)  # forms differ per species
         self._shown_species = species
-        try:
-            form = max(0, min(31, int(self.w_form.get())))
-        except ValueError:
-            form = 0
+        if self._form_species != species:
+            self.set_form_choices(species, self.get_form())
+        form = self.get_form()
         shiny = self.v_shiny.get()
         female = self.w_gender.get().startswith("Female")
         png = gd.sprite_png(species, shiny, female, form=form)
@@ -1119,6 +1118,26 @@ class App(tk.Tk):
         if p:
             self.update_gender_hint(p)
         self.update_legal(species, form)
+
+    # ---------------- forms ----------------
+    def set_form_choices(self, species, form):
+        """Fill the Form list with this species' forms (Mega, G-Max, regional...) and select one."""
+        vals = ["%d · %s" % c for c in self.gd.form_choices(species)]
+        if not 0 <= form < len(vals):  # a form the ROM doesn't list: keep it rather than lose it
+            form = max(0, min(31, form))
+            vals.append("%d · (unknown form)" % form)
+            pick = vals[-1]
+        else:
+            pick = vals[form]
+        self.w_form.config(values=vals, height=min(20, len(vals)))
+        self.w_form.set(pick)
+        self._form_species = species
+
+    def get_form(self):
+        try:
+            return max(0, min(31, int(self.w_form.get().split(" ")[0])))
+        except ValueError:
+            return 0
 
     # ---------------- legal moves / abilities ----------------
     def update_legal(self, species, form):
@@ -1380,9 +1399,10 @@ class App(tk.Tk):
         p = gd.personal_for(sp, 0)
         form = 0
         if regional:
-            if p.form_count == 2:
-                form = 1
-                notes.append("Set the %s form (form 1). Check the sprite/stats look right." % regional.capitalize())
+            f = gd.regional_form(sp, regional)
+            if f is not None:
+                form = f
+                notes.append("Set the %s form." % gd.form_name(sp, f))
             else:
                 notes.append("%s form not set automatically; set Form by hand if needed." % regional.capitalize())
         pk.form = form
@@ -1517,7 +1537,7 @@ class App(tk.Tk):
         self.w_item.set_id(pk.held_item, gd.item_label(pk.held_item) if pk.held_item else "(none)")
         self.w_ball.set_id(pk.ball, gd.balls[pk.ball] if pk.ball < len(gd.balls) else "?")
         self._setw(self.w_friend, pk.friendship)
-        self._setw(self.w_form, pk.form)
+        self.set_form_choices(pk.species, pk.form)
         self.v_shiny.set(pk.is_shiny)
         self.w_gender.set(GENDER_CHOICES[{"♂": 0, "♀": 1}.get(pk.gender_symbol, 2)])
         self.update_gender_hint(p)
@@ -1667,7 +1687,7 @@ class App(tk.Tk):
             old_species = pk.species
             species = self.w_species.get_id()
             pk.species = species
-            pk.form = self._int(self.w_form, 0, 31, "Form")
+            pk.form = self.get_form()
             p = gd.personal_for(species, pk.form)
             if p is None:
                 raise ValueError("No species data for #%d" % species)

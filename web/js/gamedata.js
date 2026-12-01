@@ -14,7 +14,11 @@
   const SPECIAL_TUTORS = ["Grass Pledge", "Fire Pledge", "Water Pledge", "Frenzy Plant", "Blast Burn", "Hydro Cannon", "Draco Meteor"];
   const ITEM_POCKET_MAP = { 0: 0, 1: 3, 2: 2, 3: 4, 4: 1 };  // ROM pocket id -> POCKETS index
   const NEW_ITEM_FIRST = 639, NEW_ITEM_LAST = 823, NEW_ICON_FIRST = 1029;
-  const VANILLA_FORM_FIRST_BLOCK = 685, FORM_SPRITE_OFFSET = 95, FORM_SPRITE_FIRST_BLOCK = 1127;
+  const VANILLA_FORM_FIRST_BLOCK = 685, FORM_SPRITE_FIRST_BLOCK = 1127;
+  const UNOWN = 201, ARCEUS = 493, ARCEUS_TYPE_FORMS = 16;
+  // Personal 685-709 are the original game's alternate forms; the hack's species run 710-1221
+  // and its alternate forms start at 1222.
+  const VANILLA_FORMS_FIRST = 685, HACK_SPECIES_FIRST = 710, HACK_FORMS_FIRST = 1222;
   const BALL_ITEM_IDS = [0, ...Array.from({ length: 16 }, (_, i) => i + 1), ...Array.from({ length: 8 }, (_, i) => 492 + i), 576];
   const BUNDLE_VERSION = 2;  // 2: learnsets, egg moves, evolutions, tutor table
 
@@ -319,14 +323,68 @@
     /* ---- graphics ---- */
     static gfxBlock(species) { return species >= 1 && species < 650 ? species : species >= 710 ? species + 41 : null; }
     spriteFile(block) { return 20 * block + (block >= 751 ? 45 : 0); }
+    /** Personal indices that are species (not alternate-form entries or blank slots). */
+    speciesIds() {
+      const out = [];
+      for (let sp = 1; sp < Math.min(this.personal.length, HACK_FORMS_FIRST); sp++)
+        if (sp < VANILLA_FORMS_FIRST || sp >= HACK_SPECIES_FIRST) out.push(sp);
+      return out;
+    }
+    formCount(species) {
+      if (!(species > 0 && species < this.personal.length) || (species >= VANILLA_FORMS_FIRST && species < HACK_SPECIES_FIRST) ||
+          species >= HACK_FORMS_FIRST) return 1;
+      return Math.max(1, this.personal[species].formCount);
+    }
+    formName(species, form) {
+      if (!form) return this.speciesName(species);
+      return (BB2.FORM_NAMES || {})[`${species}-${form}`] || `Form ${form}`;
+    }
+    /** Form number of e.g. the Hisuian form (region "hisui" / "hisuian"), or null. */
+    regionalForm(species, region) {
+      const adj = { alola: "Alolan", alolan: "Alolan", galar: "Galarian", galarian: "Galarian", hisui: "Hisuian", hisuian: "Hisuian",
+        paldea: "Paldean", paldean: "Paldean" }[region.toLowerCase()];
+      const hit = adj && this.formChoices(species).slice(1).find(([, n]) => n.startsWith(adj));
+      return hit ? hit[0] : null;
+    }
+    /** [[form, name]] for every form this species has; [[0, name]] when it has none. */
+    formChoices(species) {
+      return Array.from({ length: this.formCount(species) }, (_, f) => [f, this.formName(species, f)]);
+    }
+    /** Map "species,form" -> sprite block. The hack's form sprites start at block 1127 and follow its
+        form personal entries in order, except forms with no sprite of their own: Arceus's 16 type
+        forms and forms the original game already drew (e.g. Blue-Striped Basculin, Zen Darmanitan). */
+    _buildFormBlocks() {
+      const table = new Map(), starts = [];
+      for (const sp of this.speciesIds()) {
+        const fs = this.personal[sp].formSprite;
+        if (fs || sp === UNOWN) starts.push([sp, fs]);
+      }
+      starts.sort((a, b) => a[1] - b[1]);
+      const vanilla = new Map();
+      starts.forEach(([sp, fs], k) => {
+        const end = k + 1 < starts.length ? starts[k + 1][1] : 751 - VANILLA_FORM_FIRST_BLOCK;
+        vanilla.set(sp, end - fs);
+        for (let f = 1; f < Math.min(end - fs + 1, this.personal[sp].formCount); f++)
+          table.set(`${sp},${f}`, VANILLA_FORM_FIRST_BLOCK + fs + f - 1);
+      });
+      const hack = this.speciesIds().filter((sp) => this.personal[sp].formIndex >= HACK_FORMS_FIRST && this.personal[sp].formCount > 1)
+        .sort((a, b) => this.personal[a].formIndex - this.personal[b].formIndex);
+      let b = FORM_SPRITE_FIRST_BLOCK;
+      for (const sp of hack) {
+        const done = vanilla.get(sp) || 0;
+        for (let f = 1; f < this.personal[sp].formCount; f++) {
+          if (f <= done || (sp === ARCEUS && f <= ARCEUS_TYPE_FORMS)) continue;
+          table.set(`${sp},${f}`, b++);
+        }
+      }
+      for (const [k, v] of table) if (this.spriteFile(v) + 19 >= this.spriteFiles.length) table.delete(k);
+      return table;
+    }
     formBlock(species, form) {
-      if (!form || species >= this.personal.length) return null;
-      const p = this.personal[species];
-      if (!p.formIndex || form >= p.formCount) return null;
-      if (p.formSprite) { const b = VANILLA_FORM_FIRST_BLOCK + p.formSprite + form - 1; return b < 751 ? b : null; }
-      const b = p.formIndex + form - 1 - FORM_SPRITE_OFFSET;
-      if (b < FORM_SPRITE_FIRST_BLOCK || this.spriteFile(b) + 19 >= this.spriteFiles.length) return null;
-      return b;
+      if (!form) return null;
+      if (!this._formBlocks) this._formBlocks = this._buildFormBlocks();
+      const b = this._formBlocks.get(`${species},${form}`);
+      return b === undefined ? null : b;
     }
     _cached(key, fn) {
       if (!this.cache.has(key)) { let v = null; try { v = fn(); } catch (e) { v = null; } this.cache.set(key, v); }
