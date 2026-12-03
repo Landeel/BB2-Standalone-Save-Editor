@@ -5,7 +5,6 @@ import unicodedata
 
 STAT_KEYS = {"hp": 0, "atk": 1, "def": 2, "spe": 3, "spa": 4, "spd": 5}  # -> PK5 store order
 BATTLE_ONLY = re.compile(r"-(mega(-[xyz])?|primal|gmax|eternamax)$", re.I)
-REGIONAL = re.compile(r"-(alola|alolan|galar|galarian|hisui|hisuian|paldea|paldean)(-\w+)?$", re.I)
 
 # Newer names -> names the Gen 5 text uses (after normalising)
 ALIASES = {
@@ -34,6 +33,18 @@ class NameIndex:
                 continue
             self.by_norm.setdefault(norm(n), i)
         self.names = names
+
+    def exact(self, text, allow_prefix=False):
+        """Id for an exact name (or, with allow_prefix, a name Gen 5 cut short), else None."""
+        k = norm(text)
+        k = norm(ALIASES.get(k, k))
+        if k in self.by_norm:
+            return self.by_norm[k]
+        if allow_prefix:
+            pref = [n for n in self.by_norm if len(n) >= 7 and k.startswith(n)]
+            if pref:
+                return self.by_norm[max(pref, key=len)]
+        return None
 
     def find(self, text):
         """Return (id, note) where note explains a non-exact match, or (None, reason)."""
@@ -110,17 +121,62 @@ def parse_set(text):
 
 
 def split_species(name):
-    """'Absol-Mega-Z' -> ('Absol', 'mega', None); 'Zigzagoon-Galar' -> ('Zigzagoon', None, 'galar')."""
-    battle = regional = None
+    """'Absol-Mega-Z' -> ('Absol', 'mega'); 'Kyurem-White' -> ('Kyurem-White', None)."""
     m = BATTLE_ONLY.search(name)
     if m:
-        battle = m.group(1).lower()
-        name = name[:m.start()]
-    m = REGIONAL.search(name)
-    if m:
-        regional = m.group(1).lower()
-        name = name[:m.start()]
-    return name, battle, regional
+        return name[:m.start()], m.group(1).lower()
+    return name, None
+
+
+def resolve_species(index, name):
+    """Split a Showdown species name into (species id, form words, note).
+    'Kyurem-White' -> (Kyurem, ['White'], None); 'Porygon-Z' -> (Porygon-Z, [], None)."""
+    parts = [p for p in name.split("-") if p]
+    for k in range(len(parts), 0, -1):
+        sp = index.exact("-".join(parts[:k]), allow_prefix=(k == 1))
+        if sp is not None:
+            return sp, parts[k:], None
+    sp, why = index.find(name)
+    if sp is None and len(parts) > 1:
+        sp, why2 = index.find(parts[0])
+        if sp is not None:
+            return sp, parts[1:], why2
+    return sp, [], why
+
+
+# Showdown form words -> words used in the ROM's form names
+FORM_WORD_ALIASES = {"alola": "alolan", "galar": "galarian", "hisui": "hisuian", "paldea": "paldean",
+                     "gmax": "gigantamax", "f": "female", "m": "male", "mane": "", "wings": ""}
+FORM_FILLER = {"form", "forme", "mask", "breed", "type", "standard", "mode"}
+
+
+def _words(text):
+    return [w for w in (re.sub(r"[^a-z0-9%]", "", t) for t in re.split(r"[\s\-]+", text.lower())) if w]
+
+
+def match_form(choices, species_name, parts):
+    """Form number whose name fits Showdown form words like ['White'] or ['Paldea', 'Combat'], or None.
+    choices: [(form, name)] as GameData.form_choices gives."""
+    want = [FORM_WORD_ALIASES.get(w, w) for w in _words(" ".join(parts))]
+    want = [w for w in want if w]
+    if not want:
+        return None
+    own = set(_words(species_name))
+    best = None
+    for f, name in choices[1:]:
+        words = _words(name)
+        used = set()
+        for w in want:
+            hit = next((i for i, n in enumerate(words) if i not in used and
+                        (n == w or (len(w) >= 3 and n.startswith(w)))), None)
+            if hit is None:
+                break
+            used.add(hit)
+        else:
+            extra = sum(1 for i, n in enumerate(words) if i not in used and n not in own and n not in FORM_FILLER)
+            if best is None or extra < best[0]:
+                best = (extra, f)
+    return best[1] if best else None
 
 
 def evs_from_set(evs, mode):

@@ -1381,30 +1381,25 @@ class App(tk.Tk):
                 "natures": smogon.NameIndex(gd.natures),
             }
         idx = self._idx
-        base, battle, regional = smogon.split_species(s["species"] or "")
-        sp, why = idx["species"].find(base)
-        stripped = base
-        while sp is None and "-" in stripped:
-            stripped = stripped.rsplit("-", 1)[0]
-            sp, _ = idx["species"].find(stripped)
-            if sp is not None:
-                notes.append("'%s' imported as %s (that form isn't set automatically)." % (base, gd.species_name(sp)))
+        base, battle = smogon.split_species(s["species"] or "")
+        sp, form_words, why = smogon.resolve_species(idx["species"], base)
         if sp is None:
             raise ValueError("Species: %s" % why)
         if why:
             notes.append(why)
-        if battle:
-            notes.append("%s is a battle-only form, so it was imported as %s." % (s["species"], gd.species_name(sp)))
         pk.species = sp
         p = gd.personal_for(sp, 0)
         form = 0
-        if regional:
-            f = gd.regional_form(sp, regional)
+        if form_words:
+            f = smogon.match_form(gd.form_choices(sp), gd.species_name(sp), form_words)
             if f is not None:
                 form = f
                 notes.append("Set the %s form." % gd.form_name(sp, f))
             else:
-                notes.append("%s form not set automatically; set Form by hand if needed." % regional.capitalize())
+                notes.append("'%s' isn't a form this ROM has, so it was imported as %s; set Form by hand if needed."
+                             % (base, gd.species_name(sp)))
+        if battle:
+            notes.append("%s is a battle-only form, so it was imported as %s." % (s["species"], gd.form_name(sp, form)))
         pk.form = form
         p = gd.personal_for(sp, form) or p
 

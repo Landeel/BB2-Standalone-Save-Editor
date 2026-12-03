@@ -3,7 +3,6 @@
 (function () {
   const STAT_KEYS = { hp: 0, atk: 1, def: 2, spe: 3, spa: 4, spd: 5 };  // -> PK5 store order
   const BATTLE_ONLY = /-(mega(-[xyz])?|primal|gmax|eternamax)$/i;
-  const REGIONAL = /-(alola|alolan|galar|galarian|hisui|hisuian|paldea|paldean)(-\w+)?$/i;
   const ALIASES = { feintattack: "faintattack", highjumpkick: "hijumpkick", visegrip: "vicegrip", nidoranf: "nidoran♀", nidoranm: "nidoran♂" };
 
   function norm(s) {
@@ -20,6 +19,16 @@
         if (!this.byNorm.has(k)) this.byNorm.set(k, i);
       });
       this.names = names;
+    }
+    /** Id for an exact name (or, with allowPrefix, a name Gen 5 cut short), else null. */
+    exact(text, allowPrefix = false) {
+      let k = norm(text);
+      k = norm(ALIASES[k] || k);
+      if (this.byNorm.has(k)) return this.byNorm.get(k);
+      if (!allowPrefix) return null;
+      let best = null;
+      for (const n of this.byNorm.keys()) if (n.length >= 7 && k.startsWith(n) && (!best || n.length > best.length)) best = n;
+      return best ? this.byNorm.get(best) : null;
     }
     /** [id, note] — note explains a fuzzy match; [null, reason] if nothing fits. */
     find(text) {
@@ -74,13 +83,54 @@
     return s;
   }
 
-  /** 'Absol-Mega-Z' -> ['Absol', 'mega', null]; 'Zigzagoon-Galar' -> ['Zigzagoon', null, 'galar']. */
+  /** 'Absol-Mega-Z' -> ['Absol', 'mega']; 'Kyurem-White' -> ['Kyurem-White', null]. */
   function splitSpecies(name) {
-    let battle = null, regional = null, m = BATTLE_ONLY.exec(name);
-    if (m) { battle = m[1].toLowerCase(); name = name.slice(0, m.index); }
-    m = REGIONAL.exec(name);
-    if (m) { regional = m[1].toLowerCase(); name = name.slice(0, m.index); }
-    return [name, battle, regional];
+    const m = BATTLE_ONLY.exec(name);
+    return m ? [name.slice(0, m.index), m[1].toLowerCase()] : [name, null];
+  }
+
+  /** Split a Showdown species name into [species id, form words, note].
+      'Kyurem-White' -> [Kyurem, ['White'], null]; 'Porygon-Z' -> [Porygon-Z, [], null]. */
+  function resolveSpecies(index, name) {
+    const parts = name.split("-").filter(Boolean);
+    for (let k = parts.length; k > 0; k--) {
+      const sp = index.exact(parts.slice(0, k).join("-"), k === 1);
+      if (sp !== null) return [sp, parts.slice(k), null];
+    }
+    let [sp, why] = index.find(name);
+    if (sp === null && parts.length > 1) {
+      const [sp2, why2] = index.find(parts[0]);
+      if (sp2 !== null) return [sp2, parts.slice(1), why2];
+    }
+    return [sp, [], why];
+  }
+
+  // Showdown form words -> words used in the ROM's form names
+  const FORM_WORD_ALIASES = { alola: "alolan", galar: "galarian", hisui: "hisuian", paldea: "paldean", gmax: "gigantamax",
+    f: "female", m: "male", mane: "", wings: "" };
+  const FORM_FILLER = new Set(["form", "forme", "mask", "breed", "type", "standard", "mode"]);
+  const words = (text) => text.toLowerCase().split(/[\s-]+/).map((t) => t.replace(/[^a-z0-9%]/g, "")).filter(Boolean);
+
+  /** Form number whose name fits Showdown form words like ['White'] or ['Paldea', 'Combat'], or null.
+      choices: [[form, name]] as GameData.formChoices gives. */
+  function matchForm(choices, speciesName, parts) {
+    const want = words(parts.join(" ")).map((w) => (w in FORM_WORD_ALIASES ? FORM_WORD_ALIASES[w] : w)).filter(Boolean);
+    if (!want.length) return null;
+    const own = new Set(words(speciesName));
+    let best = null;
+    for (const [f, name] of choices.slice(1)) {
+      const ws = words(name), used = new Set();
+      let ok = true;
+      for (const w of want) {
+        const hit = ws.findIndex((n, i) => !used.has(i) && (n === w || (w.length >= 3 && n.startsWith(w))));
+        if (hit < 0) { ok = false; break; }
+        used.add(hit);
+      }
+      if (!ok) continue;
+      const extra = ws.filter((n, i) => !used.has(i) && !own.has(n) && !FORM_FILLER.has(n)).length;
+      if (!best || extra < best[0]) best = [extra, f];
+    }
+    return best ? best[1] : null;
   }
 
   /** [evs in store order, note]. mode: 'auto', 'evs' or 'sp' (Champions stat points). */
@@ -101,5 +151,5 @@
     return [out, sum(out) > 510 ? `EV total is ${sum(out)} (over 510).` : null];
   }
 
-  Object.assign(BB2, { NameIndex, parseSet, splitSpecies, evsFromSet, normName: norm });
+  Object.assign(BB2, { NameIndex, parseSet, splitSpecies, resolveSpecies, matchForm, evsFromSet, normName: norm });
 })();

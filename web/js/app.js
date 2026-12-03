@@ -589,23 +589,18 @@
       natures: new BB2.NameIndex(gd.natures),
     };
     const idx = S.idx;
-    const [base, battle, regional] = BB2.splitSpecies(s.species || "");
-    let [sp, why] = idx.species.find(base), stripped = base;
-    while (sp === null && stripped.includes("-")) {
-      stripped = stripped.slice(0, stripped.lastIndexOf("-"));
-      [sp] = idx.species.find(stripped);
-      if (sp !== null) notes.push(`'${base}' imported as ${gd.speciesName(sp)} (that form isn't set automatically).`);
-    }
+    const [base, battle] = BB2.splitSpecies(s.species || "");
+    let [sp, formWords, why] = BB2.resolveSpecies(idx.species, base);
     if (sp === null) throw new Error("Species: " + why);
     if (why) notes.push(why);
-    if (battle) notes.push(`${s.species} is a battle-only form, so it was imported as ${gd.speciesName(sp)}.`);
     pk.species = sp;
     let p = gd.personalFor(sp, 0), form = 0;
-    if (regional) {
-      const R = regional[0].toUpperCase() + regional.slice(1), f = gd.regionalForm(sp, regional);
+    if (formWords.length) {
+      const f = BB2.matchForm(gd.formChoices(sp), gd.speciesName(sp), formWords);
       if (f !== null) { form = f; notes.push(`Set the ${gd.formName(sp, f)} form.`); }
-      else notes.push(`${R} form not set automatically; set Form by hand if needed.`);
+      else notes.push(`'${base}' isn't a form this ROM has, so it was imported as ${gd.speciesName(sp)}; set Form by hand if needed.`);
     }
+    if (battle) notes.push(`${s.species} is a battle-only form, so it was imported as ${gd.formName(sp, form)}.`);
     pk.form = form;
     p = gd.personalFor(sp, form) || p;
     pk.exp = expForLevel(p.growth, BB2.clamp(s.level || defaultLevel, 1, 100));

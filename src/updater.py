@@ -9,7 +9,7 @@ import sys
 import urllib.request
 import zipfile
 
-APP_VERSION = "1.18"
+APP_VERSION = "1.19"
 REPO = "Landeel/BB2-Standalone-Save-Editor"
 API_LATEST = "https://api.github.com/repos/%s/releases/latest" % REPO
 RELEASES_PAGE = "https://github.com/%s/releases/latest" % REPO
