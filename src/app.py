@@ -177,41 +177,183 @@ class SearchCombo(ttk.Combobox):
         self["values"] = self.all
 
 
-class SlotList(ttk.Treeview):
-    """A Treeview that shows a party icon per row but offers the few Listbox methods the app uses."""
+class PCView(ttk.Frame):
+    """The party row and one 6 x 5 box, drawn like the in-game PC. Click selects; drag moves
+    (drop on a Pokemon to swap; hold over < > to change box)."""
+    CELL, GAP, PAD = 44, 4, 6
+    BG_PARTY, BG_BOX, CELL_BG, CELL_EMPTY = "#e9eef4", "#bcd6ee", "#f3f7fb", "#dde8f3"
+    SEL, HOVER, EDGE = "#1f6fb2", "#e0a020", "#9fb4c8"
 
-    def __init__(self, master):
-        style = ttk.Style(master)
-        style.configure("Slots.Treeview", rowheight=34, font=("Consolas", 10))
-        super().__init__(master, show="tree", selectmode="browse", style="Slots.Treeview", height=14)
-        self.column("#0", width=300)
-        self._images = []
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        w = self.PAD * 2 + 6 * self.CELL + 5 * self.GAP
+        ttk.Label(self, text="Party", foreground="#1f4f7a").pack(anchor="w")
+        self.party_c = tk.Canvas(self, width=w, height=self.PAD * 2 + self.CELL, bg=self.BG_PARTY,
+                                 highlightthickness=1, highlightbackground=self.EDGE, takefocus=1)
+        self.party_c.pack(pady=(2, 6))
+        bar = ttk.Frame(self)
+        bar.pack(fill="x")
+        self.prev_btn = ttk.Button(bar, text="‹", width=3, command=lambda: app.set_box(app.box - 1))
+        self.prev_btn.pack(side="left")
+        self.box_combo = ttk.Combobox(bar, state="readonly")
+        self.box_combo.pack(side="left", fill="x", expand=True, padx=4)
+        self.box_combo.bind("<<ComboboxSelected>>", lambda e: app.set_box(self.box_combo.current() + 1))
+        self.next_btn = ttk.Button(bar, text="›", width=3, command=lambda: app.set_box(app.box + 1))
+        self.next_btn.pack(side="left")
+        self.box_c = tk.Canvas(self, width=w, height=self.PAD * 2 + 5 * self.CELL + 4 * self.GAP, bg=self.BG_BOX,
+                               highlightthickness=1, highlightbackground=self.EDGE, takefocus=1)
+        self.box_c.pack(pady=(6, 4))
+        self.info = ttk.Label(self, text="", foreground="#333")
+        self.info.pack(anchor="w")
+        self._drag = None
+        self._hover = None
+        for c in (self.party_c, self.box_c):
+            c.bind("<ButtonPress-1>", self._press)
+            c.bind("<B1-Motion>", self._motion)
+            c.bind("<ButtonRelease-1>", self._release)
 
-    def delete(self, first=None, last=None):
-        super().delete(*self.get_children())
-        self._images = []
+    # ---- geometry ----
+    def _xy(self, i):
+        col, row = i % 6, i // 6
+        x = self.PAD + col * (self.CELL + self.GAP)
+        y = self.PAD + row * (self.CELL + self.GAP)
+        return x, y
 
-    def insert(self, where, text, image=None):
-        kw = {"text": text}
-        if image is not None:
-            self._images.append(image)
-            kw["image"] = image
-        return super().insert("", "end", iid=str(self.size()), **kw)
+    def _cell_at(self, canvas, x, y):
+        col = (x - self.PAD) // (self.CELL + self.GAP)
+        row = (y - self.PAD) // (self.CELL + self.GAP)
+        if not (0 <= col < 6):
+            return None
+        rows = 1 if canvas is self.party_c else 5
+        if not (0 <= row < rows):
+            return None
+        i = int(row * 6 + col)
+        if canvas is self.party_c and i >= self.app.slot_count(0):
+            return None
+        return i
 
-    def size(self):
-        return len(self.get_children())
+    def _loc_at_root(self, xr, yr):
+        """(view, index) under screen point, or ('prev'|'next', None), or None."""
+        w = self.winfo_containing(xr, yr)
+        if w is self.prev_btn:
+            return ("prev", None)
+        if w is self.next_btn:
+            return ("next", None)
+        if w in (self.party_c, self.box_c):
+            i = self._cell_at(w, xr - w.winfo_rootx(), yr - w.winfo_rooty())
+            if i is not None:
+                return (0 if w is self.party_c else self.app.box, i)
+        return None
 
-    def curselection(self):
-        return tuple(int(i) for i in self.selection())
+    # ---- drawing ----
+    def draw(self):
+        app = self.app
+        self.box_combo.current(app.box - 1)
+        for canvas, v, n in ((self.party_c, 0, 6), (self.box_c, app.box, BOX_SLOTS)):
+            canvas.delete("all")
+            for i in range(n):
+                x, y = self._xy(i)
+                off = v == 0 and i >= app.slot_count(0)
+                pk = None if off else app.mon_at(v, i)
+                sel = app.view == v and app.sel == i
+                hov = self._hover == (v, i)
+                fill = self.CELL_BG if pk else self.CELL_EMPTY
+                outline = self.HOVER if hov else self.SEL if sel else self.EDGE
+                canvas.create_rectangle(x, y, x + self.CELL, y + self.CELL, fill=fill, outline=outline,
+                                        width=3 if (sel or hov) else 1, stipple="gray50" if off else "")
+                if not pk:
+                    continue
+                if pk.is_egg:
+                    canvas.create_text(x + self.CELL / 2, y + self.CELL / 2 - 3, text="Egg", fill="#667")
+                else:
+                    canvas.create_image(x + self.CELL / 2, y + self.CELL / 2 - 3, image=app.icon_for(pk))
+                lv = app.level_of(pk)
+                canvas.create_text(x + self.CELL - 3, y + self.CELL - 2, text=str(lv), anchor="se",
+                                   font=("Segoe UI", 7), fill="#334")
+                if pk.is_shiny:
+                    canvas.create_text(x + 3, y + 1, text="★", anchor="nw", font=("Segoe UI", 8), fill="#d49a00")
+                cap = app.level_cap()
+                if cap and lv > cap:
+                    canvas.create_text(x + self.CELL - 3, y + 1, text="▲", anchor="ne", font=("Segoe UI", 7),
+                                       fill="#c77700")
+        self.show_info()
 
-    def selection_set(self, i):
-        super().selection_set(str(i))
+    def show_info(self):
+        app = self.app
+        if app.sel is None:
+            self.info.config(text="")
+            return
+        pk = app.mon_at(app.view, app.sel)
+        where = "Party %d" % (app.sel + 1) if app.view == 0 else "Box %d · slot %d" % (app.view, app.sel + 1)
+        self.info.config(text=where + " · " + (app.describe(pk).strip() if pk else "empty"))
 
-    def selection_clear(self, *args):
-        super().selection_remove(*self.selection())
+    # ---- mouse ----
+    def _press(self, e):
+        e.widget.focus_set()
+        i = self._cell_at(e.widget, e.x, e.y)
+        if i is None:
+            self._drag = None
+            return
+        v = 0 if e.widget is self.party_c else self.app.box
+        self._drag = {"v": v, "i": i, "x": e.x_root, "y": e.y_root, "ghost": None, "flip": None, "dir": 0}
 
-    def see(self, i):
-        super().see(str(i))
+    def _motion(self, e):
+        d = self._drag
+        if not d:
+            return
+        if d["ghost"] is None:
+            if abs(e.x_root - d["x"]) + abs(e.y_root - d["y"]) < 6 or self.app.mon_at(d["v"], d["i"]) is None:
+                return
+            pk = self.app.mon_at(d["v"], d["i"])
+            g = tk.Toplevel(self)
+            g.overrideredirect(True)
+            g.attributes("-topmost", True)
+            if pk.is_egg:
+                tk.Label(g, text="Egg", bg="#ffffff").pack()
+            else:
+                tk.Label(g, image=self.app.icon_for(pk), bg="#ffffff", bd=1, relief="solid").pack()
+            d["ghost"] = g
+        d["ghost"].geometry("+%d+%d" % (e.x_root + 10, e.y_root + 10))
+        loc = self._loc_at_root(e.x_root, e.y_root)
+        hover = loc if loc and loc[1] is not None else None
+        if hover != self._hover:
+            self._hover = hover
+            self.draw()
+        direction = -1 if loc and loc[0] == "prev" else 1 if loc and loc[0] == "next" else 0
+        if direction != d["dir"]:
+            d["dir"] = direction
+            if d["flip"]:
+                self.after_cancel(d["flip"])
+                d["flip"] = None
+            if direction:
+                self._schedule_flip()
+
+    def _schedule_flip(self):
+        def flip():
+            d = self._drag
+            if not d or not d["dir"]:
+                return
+            self.app.set_box(self.app.box + d["dir"], keep_selection=False)
+            d["flip"] = self.after(650, flip)
+        self._drag["flip"] = self.after(650, flip)
+
+    def _release(self, e):
+        d, self._drag = self._drag, None
+        self._hover = None
+        if not d:
+            return
+        if d["flip"]:
+            self.after_cancel(d["flip"])
+        if d["ghost"] is None:  # a click
+            self.app.select_slot(d["i"], d["v"])
+            return
+        d["ghost"].destroy()
+        loc = self._loc_at_root(e.x_root, e.y_root)
+        if loc and loc[1] is not None:
+            self.app.drop_mon(d["v"], d["i"], loc[0], loc[1])
+        else:
+            self.draw()
 
 
 class AddItemsDialog(tk.Toplevel):
@@ -621,12 +763,9 @@ class App(tk.Tk):
         self.blank_icon = tk.PhotoImage(width=32, height=32)
         left = ttk.Frame(self.pk_tab)
         left.pack(side="left", fill="y")
-        self.source = ttk.Combobox(left, state="readonly", width=28)
-        self.source.pack(fill="x")
-        self.source.bind("<<ComboboxSelected>>", lambda e: self._on_source_change())
-        self.slot_list = SlotList(left)
-        self.slot_list.pack(fill="y", expand=True, pady=4)
-        self.slot_list.bind("<<TreeviewSelect>>", lambda e: self._on_tree_select())
+        self.view, self.box, self.sel = 0, 1, None
+        self.pc = PCView(left, self)
+        self.pc.pack(fill="x")
         btns = ttk.Frame(left)
         btns.pack(fill="x")
         ttk.Button(btns, text="Copy", command=self.copy_slot).pack(side="left", expand=True, fill="x")
@@ -634,8 +773,10 @@ class App(tk.Tk):
         ttk.Button(btns, text="Clear", command=self.clear_slot).pack(side="left", expand=True, fill="x")
         ttk.Button(left, text="Import Smogon / Showdown set...  (Ctrl+I)", command=self.import_set_dialog).pack(
             fill="x", pady=(4, 0))
-        ttk.Label(left, text="Ctrl+C / Ctrl+V copy-paste • Del clear • PgUp/PgDn boxes\n"
-                             "Ctrl+Enter apply • Ctrl+S save", foreground="#666").pack(anchor="w", pady=(4, 0))
+        ttk.Label(left, text="Drag a Pokémon to move it; drop it on another to swap.\n"
+                             "Hold it over ‹ › to change box. Arrows move • PgUp/PgDn boxes\n"
+                             "Ctrl+C / Ctrl+V copy-paste • Del clear • Ctrl+Enter apply • Ctrl+S save",
+                  foreground="#666").pack(anchor="w", pady=(4, 0))
 
         f = ttk.Frame(self.pk_tab, padding=(12, 0))
         f.pack(side="left", fill="both", expand=True)
@@ -977,13 +1118,15 @@ class App(tk.Tk):
         self.trainer_lbl.config(text="Trainer: %s   TID %05d   SID %05d   File: %s"
                                 % (s.trainer_name, s.tid, s.sid, os.path.basename(path)))
         self.refresh_cap()
-        self.source["values"] = ["Party"] + ["Box %d: %s" % (b + 1, s.box_name(b)) for b in range(BOX_COUNT)]
+        self.pc.box_combo["values"] = ["Box %d: %s" % (b + 1, s.box_name(b)) for b in range(BOX_COUNT)]
         try:
-            last_view = int(self.cfg.get("last_view", "0"))
+            last_box = int(self.cfg.get("last_box", "1"))
         except ValueError:
-            last_view = 0
-        self.source.current(last_view if 0 <= last_view <= BOX_COUNT else 0)
-        self.refresh_slots()
+            last_box = 1
+        self.box = last_box if 1 <= last_box <= BOX_COUNT else 1
+        self.view, self.sel, self.current = 0, 0, None
+        self.refresh_slots(keep=0)
+        self.on_slot_select()
         self.refresh_bag()
         self.refresh_currency()
         self.status.set("Opened %s. Close the game in DeSmuME before saving edits." % path)
@@ -1026,11 +1169,6 @@ class App(tk.Tk):
             save_config(self.cfg)
             self.destroy()
 
-    def _on_source_change(self):
-        self.cfg["last_view"] = str(self.source.current())
-        save_config(self.cfg)
-        self.refresh_slots()
-
     def _bind_shortcuts(self):
         """Ctrl+S save, Ctrl+Enter apply, Ctrl+C / Ctrl+V / Delete on the Pokemon list,
         Ctrl+I import a set, PageUp/PageDown change box."""
@@ -1039,22 +1177,39 @@ class App(tk.Tk):
         self.bind_all("<Control-s>", lambda e: self.do_save())
         self.bind_all("<Control-Return>", lambda e: self.apply_mon())
         self.bind_all("<Control-i>", lambda e: self.import_set_dialog())
-        self.slot_list.bind("<Control-c>", lambda e: self.copy_slot())
-        self.slot_list.bind("<Control-v>", lambda e: self.paste_slot())
-        self.slot_list.bind("<Delete>", lambda e: self.clear_slot())
+        for c in (self.pc.party_c, self.pc.box_c):
+            c.bind("<Control-c>", lambda e: self.copy_slot())
+            c.bind("<Control-v>", lambda e: self.paste_slot())
+            c.bind("<Delete>", lambda e: self.clear_slot())
+            c.bind("<Prior>", lambda e: (self.set_box(self.box - 1), "break")[1])
+            c.bind("<Next>", lambda e: (self.set_box(self.box + 1), "break")[1])
+            for key in ("Left", "Right", "Up", "Down"):
+                c.bind("<%s>" % key, lambda e, k=key: (self._arrow(k), "break")[1])
 
-        def page(step):
-            def f(e):
-                if in_text(e) and not isinstance(e.widget, ttk.Combobox):
-                    return
-                i = max(0, min(BOX_COUNT, self.source.current() + step))
-                if i != self.source.current():
-                    self.source.current(i)
-                    self._on_source_change()
-                return "break"
-            return f
-        self.slot_list.bind("<Prior>", page(-1))
-        self.slot_list.bind("<Next>", page(1))
+    def _arrow(self, k):
+        i = self.sel or 0
+        if self.view == 0:
+            if k == "Left":
+                self.select_slot(max(0, i - 1), 0)
+            elif k == "Right":
+                self.select_slot(min(self.slot_count(0) - 1, i + 1), 0)
+            elif k == "Down":
+                self.select_slot(min(i, 5), self.box)
+                self.pc.box_c.focus_set()
+        else:
+            col, row = i % 6, i // 6
+            if k == "Left" and col > 0:
+                self.select_slot(i - 1)
+            elif k == "Right" and col < 5:
+                self.select_slot(i + 1)
+            elif k == "Down" and row < 4:
+                self.select_slot(i + 6)
+            elif k == "Up":
+                if row > 0:
+                    self.select_slot(i - 6)
+                else:
+                    self.select_slot(min(col, self.slot_count(0) - 1), 0)
+                    self.pc.party_c.focus_set()
 
     # ---------------- slots ----------------
     # ---------------- sprites ----------------
@@ -1194,42 +1349,66 @@ class App(tk.Tk):
         self.sprite_lbl.config(image=self._sprite_photo or "", text="" if png else "(no sprite)")
 
     def in_party(self):
-        return self.source.current() == 0
+        return self.view == 0
+
+    def slot_count(self, v):
+        return min(6, len(self.party) + 1) if v == 0 else BOX_SLOTS
+
+    def mon_at(self, v, i):
+        if v == 0:
+            return self.party[i] if i < len(self.party) else None
+        pk = self.save.get_box_mon(v - 1, i)
+        return None if pk.is_empty else pk
+
+    def level_of(self, pk):
+        p = self.gd.personal_for(pk.species, pk.form)
+        return level_for_exp(p.growth, pk.exp) if p else 1
 
     def refresh_slots(self, keep=None):
-        self.slot_list.delete(0, "end")
-        if self.in_party():
-            for i, pk in enumerate(self.party):
-                self.slot_list.insert("end", "%d  %s" % (i + 1, self.describe(pk)), self.icon_for(pk))
-            if len(self.party) < 6:
-                self.slot_list.insert("end", "%d  -- empty (paste here to add) --" % (len(self.party) + 1),
-                                      self.blank_icon)
-        else:
-            box = self.source.current() - 1
-            for i in range(BOX_SLOTS):
-                pk = self.save.get_box_mon(box, i)
-                self.slot_list.insert("end", "%02d %s" % (i + 1, self.describe(pk)), self.icon_for(pk))
-        if keep is not None and keep < self.slot_list.size():
-            self.slot_list.selection_set(keep)
-            self.slot_list.see(keep)
+        if keep is not None and keep < self.slot_count(self.view):
+            self.sel = keep
         else:
             self.current = None
+        if self.save is not None:
+            self.pc.draw()
+
+    def select_slot(self, i, v=None):
+        """Select slot i of view v; reload the editor only if that's a different slot,
+        so clicking the slot being edited keeps unapplied edits."""
+        before = (self.view, self.current)
+        if v is not None:
+            self.view = v
+        self.sel = i
+        self.pc.draw()
+        if (self.view, i) != before:
+            self.on_slot_select()
+
+    def set_box(self, b, keep_selection=True):
+        """Show box b (wraps around). A selection in the old box moves to the same slot of the new one."""
+        self.box = (b - 1) % BOX_COUNT + 1
+        self.cfg["last_box"] = str(self.box)
+        if keep_selection and self.view != 0:
+            self.view = self.box
+            self.pc.draw()
+            self.on_slot_select()
+        else:
+            self.pc.draw()
 
     def selected_slot(self):
-        sel = self.slot_list.curselection()
-        return sel[0] if sel else None
+        return self.sel
 
     def get_selected_mon(self):
-        i = self.selected_slot()
+        i = self.sel
         if i is None:
             return None
         if self.in_party():
             return self.party[i] if i < len(self.party) else None
-        return self.save.get_box_mon(self.source.current() - 1, i)
+        return self.save.get_box_mon(self.view - 1, i)
 
-    def put_mon(self, i, pk):
-        """Store pk at slot i of the current view (pk=None clears)."""
-        if self.in_party():
+    def put_mon(self, i, pk, v=None):
+        """Store pk at slot i of view v (default: the selected view); pk=None clears."""
+        v = self.view if v is None else v
+        if v == 0:
             if pk is None:
                 if len(self.party) <= 1:
                     raise ValueError("The party can't be empty.")
@@ -1243,7 +1422,59 @@ class App(tk.Tk):
             else:
                 self.party.append(pk)
         else:
-            self.save.set_box_mon(self.source.current() - 1, i, pk)
+            self.save.set_box_mon(v - 1, i, pk)
+
+    def move_mon(self, fv, fi, tv, ti):
+        """Move the Pokemon at (fv, fi) to (tv, ti), swapping if that slot is taken. Returns (view, index)."""
+        if (fv, fi) == (tv, ti):
+            return None
+        a, b = self.mon_at(fv, fi), self.mon_at(tv, ti)
+        if a is None:
+            return None
+        if fv == 0 and tv == 0:
+            if b is not None:
+                self.party[fi], self.party[ti] = b, a
+                return 0, ti
+            del self.party[fi]
+            self.party.append(a)
+            return 0, len(self.party) - 1
+        if fv == 0 and b is None and len(self.party) <= 1:
+            raise ValueError("The party needs at least one Pokémon. Swap it with one in a box instead.")
+        if fv == 0:
+            if b is not None:
+                self.put_mon(fi, b, 0)
+            else:
+                del self.party[fi]
+            self.put_mon(ti, a, tv)
+            return tv, ti
+        if tv == 0:
+            self.put_mon(fi, b, fv)
+            self.put_mon(ti, a, 0)
+            return 0, min(ti, len(self.party) - 1)
+        self.put_mon(ti, a, tv)
+        self.put_mon(fi, b, fv)
+        return tv, ti
+
+    def drop_mon(self, fv, fi, tv, ti):
+        a, b = self.mon_at(fv, fi), self.mon_at(tv, ti)
+        try:
+            to = self.move_mon(fv, fi, tv, ti)
+        except ValueError as e:
+            messagebox.showerror("Can't move", str(e))
+            self.pc.draw()
+            return
+        if not to:
+            self.pc.draw()
+            return
+        self.current = None
+        self.select_slot(to[1], to[0])
+
+        def name(pk):
+            return "the Egg" if pk.is_egg else self.gd.species_name(pk.species)
+        if b is not None:
+            self.mark("Swapped %s and %s." % (name(a), name(b)))
+        else:
+            self.mark("Moved %s to %s." % (name(a), "the party" if tv == 0 else "Box %d" % tv))
 
     def recalc_party(self, pk):
         p = self.gd.personal_for(pk.species, pk.form)
@@ -1268,7 +1499,7 @@ class App(tk.Tk):
         except ValueError as e:
             messagebox.showerror("Can't paste", str(e))
             return
-        self.refresh_slots(keep=min(i, self.slot_list.size() - 1))
+        self.refresh_slots(keep=min(i, self.slot_count(self.view) - 1))
         self.on_slot_select()
         self.mark("Pasted %s." % self.gd.species_name(self.clipboard.species))
 
@@ -1333,7 +1564,7 @@ class App(tk.Tk):
                 messagebox.showerror("Import set", str(e), parent=dlg)
                 return
             dlg.destroy()
-            self.refresh_slots(keep=min(i, self.slot_list.size() - 1))
+            self.refresh_slots(keep=min(i, self.slot_count(self.view) - 1))
             self.current = None
             self.on_slot_select()
             name = self.gd.species_name(pk.species)
@@ -1503,14 +1734,6 @@ class App(tk.Tk):
         self.refresh_slots(keep=i)
         self.on_slot_select()
         self.mark("Slot cleared.")
-
-    def _on_tree_select(self):
-        # Treeview also fires this (later) for selections made in code; only reload the
-        # editor when the user really moved to another slot, so unapplied edits survive.
-        sel = self.selected_slot()
-        if sel is not None and sel == self.current:
-            return
-        self.on_slot_select()
 
     # ---------------- editor ----------------
     def on_slot_select(self):

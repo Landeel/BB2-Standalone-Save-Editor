@@ -136,12 +136,12 @@
     $("btnSave").textContent = "Download edited save";
     $("trainer").innerHTML = `Trainer <b>${esc(s.trainerName)}</b> · TID ${String(s.tid).padStart(5, "0")} · SID ${String(s.sid).padStart(5, "0")} · <span class="muted">${esc(file.name)}</span>`;
     const src = $("source");
-    src.replaceChildren(...["Party", ...Array.from({ length: BOX_COUNT }, (_, b) => `Box ${b + 1}: ${s.boxName(b)}`)].map((t, i) => new Option(t, i)));
-    const lv = parseInt(BB2.store.get("view", "0"), 10);
-    S.view = lv >= 0 && lv <= BOX_COUNT ? lv : 0;
-    src.value = S.view;
+    src.replaceChildren(...Array.from({ length: BOX_COUNT }, (_, b) => new Option(`Box ${b + 1}: ${s.boxName(b)}`, b + 1)));
+    const lb = parseInt(BB2.store.get("box", "1"), 10);
+    S.box = lb >= 1 && lb <= BOX_COUNT ? lb : 1;
+    S.view = 0;
     refreshCap(); refreshSlots(); refreshBag(); refreshCurrency();
-    selectSlot(0);
+    selectSlot(0, 0);
     status(`Opened ${file.name}. Edit, then click “Download edited save” and put the file back in DeSmuME's Battery folder.`);
   }
   async function downloadSave() {
@@ -186,42 +186,55 @@
     if (!pk || pk.isEmpty || pk.isEgg) return null;
     return S.gd.icon(pk.species, pk.genderSymbol === "♀");
   }
-  function slotMons() {
-    if (inParty()) return S.party.slice();
-    const box = S.view - 1, out = [];
-    for (let i = 0; i < BOX_SLOTS; i++) out.push(S.save.getBoxMon(box, i));
-    return out;
+  /* The PC: the party row and one box (6 x 5) are shown together, like in game. S.view says where the
+     selected slot is (0 = party, 1..BOX_COUNT = box); S.box is the box on screen. */
+  const slotCount = (v) => (v === 0 ? Math.min(6, S.party.length + 1) : BOX_SLOTS);
+  function monAt(v, i) {
+    if (v === 0) return i < S.party.length ? S.party[i] : null;
+    const pk = S.save.getBoxMon(v - 1, i);
+    return pk && !pk.isEmpty ? pk : null;
+  }
+  function cellHTML(pk) {
+    if (!pk || pk.isEmpty) return "";
+    const d = describe(pk), ic = iconFor(pk);
+    return (ic ? `<img src="${ic}" alt="" draggable="false">` : `<span class="egg">Egg</span>`) +
+      (d.shiny ? '<span class="star">★</span>' : "") + (d.over ? '<span class="over" title="Over the level cap">▲</span>' : "") +
+      `<span class="lvl">${d.lv}</span>`;
+  }
+  function cellTitle(pk) {
+    if (!pk || pk.isEmpty) return "Empty";
+    const d = describe(pk);
+    return `${d.name}${d.nick && d.nick !== d.name ? ` “${d.nick}”` : ""} · Lv ${d.lv}${d.shiny ? " · shiny" : ""}`;
+  }
+  function renderGrid(el, v) {
+    const cells = [];
+    for (let i = 0; i < (v === 0 ? 6 : BOX_SLOTS); i++) {
+      const pk = monAt(v, i), c = document.createElement("div");
+      c.className = "cell" + (pk ? "" : " empty") + (v === 0 && i >= slotCount(0) ? " off" : "");
+      c.dataset.v = v; c.dataset.i = i;
+      c.title = v === 0 && i >= slotCount(0) ? "" : cellTitle(pk);
+      c.innerHTML = cellHTML(pk);
+      cells.push(c);
+    }
+    el.replaceChildren(...cells);
   }
   function refreshSlots(keep) {
-    const list = $("slotList"), mons = slotMons(), rows = [];
-    const n = inParty() ? Math.min(6, mons.length + 1) : BOX_SLOTS;
-    for (let i = 0; i < n; i++) {
-      const pk = mons[i], row = document.createElement("div");
-      row.className = "slot"; row.dataset.i = i;
-      const no = inParty() ? i + 1 : String(i + 1).padStart(2, "0");
-      if (!pk || pk.isEmpty) {
-        row.classList.add("empty");
-        row.innerHTML = `<span class="no">${no}</span><span></span><span class="nm">${inParty() ? "empty (paste here to add)" : "empty"}</span><span></span>`;
-      } else {
-        const d = describe(pk), ic = iconFor(pk);
-        row.innerHTML = `<span class="no">${no}</span>${ic ? `<img src="${ic}" alt="">` : "<span></span>"}` +
-          `<span class="nm">${esc(d.name)}${d.shiny ? ' <span class="star">★</span>' : ""}${d.nick && d.nick !== d.name ? `<small>“${esc(d.nick)}”</small>` : ""}${d.over ? '<span class="over">▲ over level cap</span>' : ""}</span>` +
-          `<span class="lv">Lv ${d.lv}</span>`;
-      }
-      rows.push(row);
-    }
-    list.replaceChildren(...rows);
-    if (keep !== undefined && keep !== null && keep < rows.length) markSel(keep);
+    renderGrid($("partyGrid"), 0);
+    renderGrid($("boxGrid"), S.box);
+    $("source").value = S.box;
+    if (keep !== undefined && keep !== null && keep < slotCount(S.view)) markSel(keep);
     else S.current = null;
   }
   function markSel(i) {
-    const list = $("slotList");
-    list.querySelectorAll(".slot.sel").forEach((r) => r.classList.remove("sel"));
-    const r = list.querySelector(`.slot[data-i="${i}"]`);
-    if (r) { r.classList.add("sel"); r.scrollIntoView({ block: "nearest" }); }
+    document.querySelectorAll(".pc .cell.sel").forEach((r) => r.classList.remove("sel"));
+    const grid = S.view === 0 ? $("partyGrid") : S.view === S.box ? $("boxGrid") : null;
+    const r = grid && grid.querySelector(`.cell[data-i="${i}"]`);
+    if (r) r.classList.add("sel");
     S.sel = i;
+    const pk = monAt(S.view, i);
+    $("slotInfo").textContent = (S.view === 0 ? `Party ${i + 1}` : `Box ${S.view} · slot ${i + 1}`) + (pk ? " · " + cellTitle(pk) : " · empty");
   }
-  function selectSlot(i) { markSel(i); onSlotSelect(); }
+  function selectSlot(i, v = S.view) { S.view = v; markSel(i); onSlotSelect(); }
   function getSelectedMon() {
     const i = S.sel;
     if (i === null || i === undefined) return null;
@@ -229,8 +242,8 @@
     return S.save.getBoxMon(S.view - 1, i);
   }
   function recalcParty(pk) { const lv = S.gd.levelOf(pk); pk.setPartyStats(lv, S.gd.calcStats(pk, lv)); }
-  function putMon(i, pk) {
-    if (inParty()) {
+  function putMon(i, pk, v = S.view) {
+    if (v === 0) {
       if (!pk) {
         if (S.party.length <= 1) throw new Error("The party can't be empty.");
         if (i < S.party.length) S.party.splice(i, 1);
@@ -238,13 +251,104 @@
       }
       pk = pk.copy(); recalcParty(pk);
       if (i < S.party.length) S.party[i] = pk; else S.party.push(pk);
-    } else S.save.setBoxMon(S.view - 1, i, pk);
+    } else S.save.setBoxMon(v - 1, i, pk);
   }
-  function setView(v) {
-    v = BB2.clamp(v, 0, BOX_COUNT);
-    S.view = v; $("source").value = v; BB2.store.set("view", v);
-    refreshSlots(); selectSlot(0);
+  /** Show box b (1..BOX_COUNT). A selection in the old box moves to the same slot of the new one. */
+  function setBox(b) {
+    b = ((b - 1 + BOX_COUNT) % BOX_COUNT) + 1;
+    S.box = b; BB2.store.set("box", b);
+    refreshSlots();
+    if (S.view !== 0) selectSlot(S.sel ?? 0, b); else markSel(S.sel ?? 0);
   }
+  function setView(v) { if (v === 0) { refreshSlots(); selectSlot(0, 0); } else { S.view = v; setBox(v); } }
+
+  /** Move the Pokémon at (fv, fi) to (tv, ti); if that slot holds one, the two swap. Returns its new place. */
+  function moveMon(fv, fi, tv, ti) {
+    if (fv === tv && fi === ti) return null;
+    const a = monAt(fv, fi), b = monAt(tv, ti);
+    if (!a) return null;
+    if (fv === 0 && tv === 0) {
+      if (b) { S.party[fi] = b; S.party[ti] = a; return [0, ti]; }
+      S.party.splice(fi, 1); S.party.push(a); return [0, S.party.length - 1];
+    }
+    if (fv === 0 && !b && S.party.length <= 1) throw new Error("The party needs at least one Pokémon. Swap it with one in a box instead.");
+    if (fv === 0) {                     // party -> box
+      if (b) putMon(fi, b, 0); else S.party.splice(fi, 1);
+      putMon(ti, a, tv);
+      return [tv, ti];
+    }
+    if (tv === 0) {                     // box -> party
+      putMon(fi, b, fv);
+      putMon(ti, a, 0);
+      return [0, Math.min(ti, S.party.length - 1)];
+    }
+    putMon(ti, a, tv); putMon(fi, b, fv);  // box -> box
+    return [tv, ti];
+  }
+  async function dropMon(fv, fi, tv, ti) {
+    const a = monAt(fv, fi), b = monAt(tv, ti);
+    let to;
+    try { to = moveMon(fv, fi, tv, ti); } catch (e) { await info("Can't move", e.message); return; }
+    if (!to) return;
+    refreshSlots();
+    selectSlot(to[1], to[0]);
+    const name = (pk) => (pk.isEgg ? "the Egg" : S.gd.speciesName(pk.species));
+    const where = (v) => (v === 0 ? "the party" : `Box ${v}`);
+    mark(b ? `Swapped ${name(a)} and ${name(b)}.` : `Moved ${name(a)} to ${where(tv)}.`);
+  }
+
+  /* Drag with pointer events, so it works with a mouse and on touch screens. */
+  function initDrag() {
+    const pc = document.querySelector(".pc");
+    let drag = null;
+    const cellAt = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.closest(".pc .cell:not(.off), #boxPrev, #boxNext"); };
+    const clearHover = () => document.querySelectorAll(".pc .over-target").forEach((e) => e.classList.remove("over-target"));
+    pc.addEventListener("pointerdown", (e) => {
+      const c = e.target.closest(".cell");
+      if (!c || e.button !== 0 || c.classList.contains("empty")) return;
+      drag = { v: +c.dataset.v, i: +c.dataset.i, x: e.clientX, y: e.clientY, src: c, ghost: null, flip: null };
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      if (!drag.ghost) {
+        if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+        drag.ghost = document.createElement("div");
+        drag.ghost.className = "drag-ghost";
+        drag.ghost.innerHTML = drag.src.querySelector("img, .egg").outerHTML;
+        document.body.appendChild(drag.ghost);
+        drag.src.classList.add("dragging");
+        document.body.classList.add("is-dragging");
+      }
+      e.preventDefault();
+      drag.ghost.style.left = e.clientX + "px"; drag.ghost.style.top = e.clientY + "px";
+      const t = cellAt(e.clientX, e.clientY);
+      clearHover();
+      if (t) t.classList.add("over-target");
+      const arrow = t && (t.id === "boxPrev" ? -1 : t.id === "boxNext" ? 1 : 0);
+      if (arrow && !drag.flip) drag.flip = setInterval(() => { setBox(S.box + arrow); if (drag) drag.src = findSrc(); }, 650);
+      if (!arrow && drag.flip) { clearInterval(drag.flip); drag.flip = null; }
+    }, { passive: false });
+    // After a box flip the dragged cell may not be on screen; keep a handle to it if it is.
+    const findSrc = () => document.querySelector(`.pc .cell[data-v="${drag.v}"][data-i="${drag.i}"]`) || drag.src;
+    const end = (e, cancel) => {
+      if (!drag) return;
+      const d = drag; drag = null;
+      if (d.flip) clearInterval(d.flip);
+      clearHover();
+      document.body.classList.remove("is-dragging");
+      document.querySelectorAll(".pc .dragging").forEach((x) => x.classList.remove("dragging"));
+      if (!d.ghost) return;  // a plain click: the click handler selects
+      d.ghost.remove();
+      suppressClick = true; setTimeout(() => (suppressClick = false), 0);
+      if (cancel) return;
+      const t = cellAt(e.clientX, e.clientY);
+      if (t && t.classList.contains("cell")) dropMon(d.v, d.i, +t.dataset.v, +t.dataset.i);
+    };
+    window.addEventListener("pointerup", (e) => end(e, false));
+    window.addEventListener("pointercancel", (e) => end(e, true));
+  }
+  let suppressClick = false;
+
   function copySlot() {
     const pk = getSelectedMon();
     if (pk && !pk.isEmpty) { S.clipboard = pk.copy(); status("Copied " + S.gd.speciesName(pk.species) + "."); }
@@ -255,7 +359,7 @@
     const cur = getSelectedMon();
     if (cur && !cur.isEmpty && !(await confirmYN("Overwrite?", "Replace the Pokémon in this slot?"))) return;
     try { putMon(i, S.clipboard); } catch (e) { await info("Can't paste", e.message); return; }
-    refreshSlots(); selectSlot(Math.min(i, $("slotList").children.length - 1));
+    refreshSlots(); selectSlot(Math.min(i, slotCount(S.view) - 1));
     mark("Pasted " + S.gd.speciesName(S.clipboard.species) + ".");
   }
   async function clearSlot() {
@@ -263,7 +367,7 @@
     if (i === null || !pk || pk.isEmpty) return;
     if (!(await confirmYN("Clear slot", `Remove ${S.gd.speciesName(pk.species)} from this slot?`))) return;
     try { putMon(i, null); } catch (e) { await info("Can't clear", e.message); return; }
-    refreshSlots(); selectSlot(Math.min(i, $("slotList").children.length - 1));
+    refreshSlots(); selectSlot(Math.min(i, slotCount(S.view) - 1));
     mark("Slot cleared.");
   }
 
@@ -676,7 +780,7 @@
       if (use !== got) { pk.exp = expForLevel(growth, use); notes.push(`Level set to your level cap (${use}) instead of ${got}.`); }
       try { putMon(i, pk); } catch (e) { await info("Import set", e.message); return; }
       d.close();
-      refreshSlots(); selectSlot(Math.min(i, $("slotList").children.length - 1));
+      refreshSlots(); selectSlot(Math.min(i, slotCount(S.view) - 1));
       const name = S.gd.speciesName(pk.species);
       mark("Imported " + name + ".");
       if (notes.length) await info("Imported " + name, "Imported, with these notes:\n\n• " + notes.join("\n• "));
@@ -904,22 +1008,39 @@
     document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 
     // Pokémon tab
-    $("source").onchange = (e) => setView(+e.target.value);
-    $("boxPrev").onclick = () => setView(S.view - 1);
-    $("boxNext").onclick = () => setView(S.view + 1);
-    $("slotList").onclick = (e) => {
-      const r = e.target.closest(".slot");
-      if (r && +r.dataset.i !== S.current) selectSlot(+r.dataset.i);
-      else if (r) markSel(+r.dataset.i);
-    };
-    $("slotList").onkeydown = (e) => {
-      const n = $("slotList").children.length;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); selectSlot(BB2.clamp((S.sel ?? -1) + (e.key === "ArrowDown" ? 1 : -1), 0, n - 1)); }
-      else if (e.key === "PageUp") { e.preventDefault(); setView(S.view - 1); }
-      else if (e.key === "PageDown") { e.preventDefault(); setView(S.view + 1); }
-      else if (e.key === "Delete") { e.preventDefault(); clearSlot(); }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copySlot(); }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") { e.preventDefault(); pasteSlot(); }
+    $("source").onchange = (e) => setBox(+e.target.value);
+    $("boxPrev").onclick = () => setBox(S.box - 1);
+    $("boxNext").onclick = () => setBox(S.box + 1);
+    document.querySelector(".pc").addEventListener("click", (e) => {
+      const c = e.target.closest(".cell");
+      if (!c || suppressClick || c.classList.contains("off")) return;
+      const v = +c.dataset.v, i = +c.dataset.i;
+      if (v !== S.view || i !== S.current) selectSlot(i, v); else markSel(i);
+      $("pcFocus").focus({ preventScroll: true });
+    });
+    initDrag();
+    $("pcFocus").onkeydown = (e) => {
+      if (e.target.closest("select, button")) return;  // the box picker keeps its own keys
+      const k = e.key, i = S.sel ?? 0;
+      if (k.startsWith("Arrow")) {
+        e.preventDefault();
+        if (S.view === 0) {
+          if (k === "ArrowLeft") selectSlot(Math.max(0, i - 1), 0);
+          else if (k === "ArrowRight") selectSlot(Math.min(slotCount(0) - 1, i + 1), 0);
+          else if (k === "ArrowDown") selectSlot(Math.min(i, 5), S.box);
+        } else {
+          const col = i % 6, row = Math.floor(i / 6);
+          if (k === "ArrowLeft" && col > 0) selectSlot(i - 1);
+          else if (k === "ArrowRight" && col < 5) selectSlot(i + 1);
+          else if (k === "ArrowDown" && row < 4) selectSlot(i + 6);
+          else if (k === "ArrowUp") { if (row > 0) selectSlot(i - 6); else selectSlot(Math.min(col, slotCount(0) - 1), 0); }
+        }
+      }
+      else if (k === "PageUp") { e.preventDefault(); setBox(S.box - 1); }
+      else if (k === "PageDown") { e.preventDefault(); setBox(S.box + 1); }
+      else if (k === "Delete") { e.preventDefault(); clearSlot(); }
+      else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "c") { e.preventDefault(); copySlot(); }
+      else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "v") { e.preventDefault(); pasteSlot(); }
     };
     $("btnCopy").onclick = copySlot; $("btnPaste").onclick = pasteSlot; $("btnClear").onclick = clearSlot;
     $("btnImport").onclick = importDialog;
@@ -1006,6 +1127,6 @@
       status("Choose your ROM to begin.");
     }
   }
-  BB2.app = { S, buildFromSet, bagGive, openSaveFile, loadRomFile, useBundle, applyMon, selectSlot, setView, downloadSave, refreshSlots, refreshBag };
+  BB2.app = { S, buildFromSet, bagGive, openSaveFile, loadRomFile, useBundle, applyMon, selectSlot, setView, setBox, moveMon, dropMon, downloadSave, refreshSlots, refreshBag };
   start();
 })();

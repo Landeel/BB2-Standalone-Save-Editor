@@ -67,20 +67,25 @@
     <!-- Pokémon -->
     <div class="tab" id="tab-pk">
       <div class="pk-layout">
-        <aside class="slots">
-          <div class="row gap">
-            <button id="boxPrev" title="Previous box (PgUp)">‹</button>
-            <select id="source"></select>
-            <button id="boxNext" title="Next box (PgDn)">›</button>
+        <aside class="slots pc">
+          <div id="pcFocus" class="pc-focus" tabindex="0">
+            <div class="pc-label">Party</div>
+            <div id="partyGrid" class="pc-grid party"></div>
+            <div class="row gap pc-boxbar">
+              <button id="boxPrev" title="Previous box (PgUp). Hold a Pokémon here to change box.">‹</button>
+              <select id="source"></select>
+              <button id="boxNext" title="Next box (PgDn). Hold a Pokémon here to change box.">›</button>
+            </div>
+            <div id="boxGrid" class="pc-grid box"></div>
           </div>
-          <div id="slotList" class="slotlist" tabindex="0"></div>
+          <div id="slotInfo" class="slot-info"></div>
           <div class="row gap">
             <button id="btnCopy" title="Ctrl+C">Copy</button>
             <button id="btnPaste" title="Ctrl+V">Paste</button>
             <button id="btnClear" title="Del">Clear</button>
           </div>
           <button id="btnImport" class="wide">Import Showdown set… <kbd>Ctrl+I</kbd></button>
-          <p class="muted small">Ctrl+C / Ctrl+V copy-paste · Del clear · PgUp/PgDn boxes · Ctrl+Enter apply</p>
+          <p class="muted small">Drag a Pokémon to move it; drop it on another to swap. Hold it over ‹ › to change box. Arrows move · Ctrl+C / Ctrl+V copy-paste · Del clear · PgUp/PgDn boxes · Ctrl+Enter apply</p>
         </aside>
 
         <div class="pk-form" id="pkForm">
