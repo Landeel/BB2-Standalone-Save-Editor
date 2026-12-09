@@ -26,7 +26,8 @@ USING IT
   item, ball, moves/PP, IVs/EVs, shiny and more, then click "Apply changes".
   Copy / Paste / Clear move Pokemon between slots.
 - Bag tab: edit the Items, Key Items, TMs & HMs, Medicine and Berries pockets.
-- Money & BP tab: set money (max 9,999,999) and Battle Points (max 9,999), then
+- Pokédex tab: the whole National Dex; set any entry to not seen, seen or caught.
+- Trainer tab: name, gender, IDs, rival's name, play time, badges, money (max 9,999,999) and Battle Points (max 9,999), then
   click Apply.
 - Click Save when you're done. The first save each session leaves a timestamped
   .bak copy of the original next to the file.

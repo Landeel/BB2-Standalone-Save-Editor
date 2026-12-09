@@ -20,7 +20,7 @@ Integrity seal (found by disassembling the hack's ARM9 code at 0x22031A6 / 0x220
 """
 import hashlib
 import struct
-from pk5 import PK5, SIZE_STORED, SIZE_PARTY, decode_string
+from pk5 import PK5, SIZE_STORED, SIZE_PARTY, decode_string, encode_string
 
 RAW_SIZE = 0x100000
 COPY_BASES = (0x00000, 0xC5000)
@@ -70,6 +70,24 @@ assert len(BLOCKS) == TABLE_ENTRIES
 DEXEXT_SLOTS = (0x80000, 0xA0000)
 DEXEXT_MAGIC = b"B2DEXEXT"
 DIGEST_SALT = b"B2DEX-native-v2\0"
+
+# ---- Pokedex ----
+# The original dex block (species 1-649) and the hack's dex in the live B2DEXEXT payload (all species)
+# hold the same flags, and the payload also keeps a copy of the original block; all three must agree.
+# Original block: bit (species - 1), 9 fields of 0x54 bytes from 0x08, then language flags.
+# Payload: bit (species), 9 fields of 0x200 bytes, 7 language fields from 0x1200, the form shown for
+# each species (u16, FFFF = not seen) at 0x2000, and the copy of the original block at 0x4000.
+DEX_OFF, DEX_LEN = 0x21400, 0x4DC
+DEX_IDX = BLOCKS.index((DEX_OFF, DEX_LEN))
+DEX_FIELD, DEX_FIELD_LEN, DEX_LANG, DEX_LAST, DEX_LANG_LAST = 0x08, 0x54, 0x328, 649, 493
+EXT_FIELD_LEN, EXT_LANG, EXT_FORMS, EXT_DEX_COPY, EXT_MAX = 0x200, 0x1200, 0x2000, 0x4000, 0x1000
+F_CAUGHT, F_SEEN, F_SHOWN = 0, 1, 5  # seen / shown are 4 fields each: male, female, shiny male, shiny female
+LANG_INDEX = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 7: 5, 8: 6}
+UNSEEN, SEEN, CAUGHT = 0, 1, 2
+
+TRAINER_IDX = BLOCKS.index((TRAINER_OFF, 0xB0))
+RIVAL_OFF, RIVAL_IDX = 0x23BA4, BLOCKS.index((0x23B00, 0xFC))
+NAME_MAX = 7
 
 
 def crc16(data):
@@ -181,23 +199,124 @@ class BB2Save:
             bad.append(("table", hex(TABLE_OFF)))
         return bad
 
+    # ---------- Pokedex ----------
+    def dex_problem(self):
+        """None if this save's Pokedex can be edited, else why not."""
+        slot = self._live_dexext()
+        if slot is None:
+            return "The hack's Pokédex data doesn't match this save's counter."
+        plen, count = struct.unpack_from("<II", self.raw, slot + 0x0C)
+        if plen < EXT_DEX_COPY + DEX_LEN or count != EXT_MAX:
+            return "The hack's Pokédex data has a layout this editor doesn't know."
+        if self._u32(DEX_OFF) != 0xBEEFCAFE or \
+                bytes(self.raw[slot + 0x80 + EXT_DEX_COPY:slot + 0x80 + EXT_DEX_COPY + DEX_LEN]) != self._read(DEX_OFF, DEX_LEN):
+            return "The two copies of this save's Pokédex don't agree."
+        return None
+
+    def _dex_bit(self, field, sp, on=None):
+        """Read (on=None) or set one flag in the hack's dex, and in the original one for species 1-649."""
+        o, mask = self._live_dexext() + 0x80 + field * EXT_FIELD_LEN + (sp >> 3), 1 << (sp & 7)
+        if on is None:
+            return bool(self.raw[o] & mask)
+        self._put_bit(o, mask, on)
+        if sp <= DEX_LAST:
+            b = sp - 1
+            self._put_bit(self.base + DEX_OFF + DEX_FIELD + field * DEX_FIELD_LEN + (b >> 3), 1 << (b & 7), on)
+
+    def _put_bit(self, o, mask, on):
+        self.raw[o] = self.raw[o] | mask if on else self.raw[o] & ~mask & 0xFF
+
+    def _dex_lang(self, sp, lang, on):
+        if sp > DEX_LANG_LAST:
+            return
+        self._put_bit(self._live_dexext() + 0x80 + EXT_LANG + lang * EXT_FIELD_LEN + (sp >> 3), 1 << (sp & 7), on)
+        b = (sp - 1) * 7 + lang
+        self._put_bit(self.base + DEX_OFF + DEX_LANG + (b >> 3), 1 << (b & 7), on)
+
+    def dex_state(self, sp):
+        if self._dex_bit(F_CAUGHT, sp):
+            return CAUGHT
+        return SEEN if any(self._dex_bit(F_SEEN + k, sp) for k in range(4)) else UNSEEN
+
+    def set_dex_state(self, sp, state, female_only=False):
+        """Make a species unseen, seen or caught, keeping what the dex already shows for it."""
+        if state == self.dex_state(sp):
+            return False
+        ext = self._live_dexext() + 0x80
+        if state == UNSEEN:
+            for f in range(9):
+                self._dex_bit(f, sp, False)
+            struct.pack_into("<H", self.raw, ext + EXT_FORMS + sp * 2, 0xFFFF)
+        else:
+            if self.dex_state(sp) == UNSEEN:  # seen as the male (or only) kind, like a first encounter
+                k = 1 if female_only else 0
+                self._dex_bit(F_SEEN + k, sp, True)
+                self._dex_bit(F_SHOWN + k, sp, True)
+                struct.pack_into("<H", self.raw, ext + EXT_FORMS + sp * 2, 0)
+            self._dex_bit(F_CAUGHT, sp, state == CAUGHT)
+        if state == CAUGHT:
+            self._dex_lang(sp, LANG_INDEX.get(self._read(TRAINER_OFF + 0x1E, 1)[0], 1), True)
+        else:
+            for lang in range(7):
+                self._dex_lang(sp, lang, False)
+        self.dirty.add(DEX_IDX)
+        self.raw[ext + EXT_DEX_COPY:ext + EXT_DEX_COPY + DEX_LEN] = self._read(DEX_OFF, DEX_LEN)
+        return True
+
     # ---------- trainer ----------
+    def _name_bytes(self, s):
+        return encode_string(s, 8)[:16]
+
+    def _tr16(self, o, v):
+        self._write(TRAINER_OFF + o, struct.pack("<H", v), TRAINER_IDX)
+
+    def _tr8(self, o, v):
+        self._write(TRAINER_OFF + o, bytes([v]), TRAINER_IDX)
+
     @property
     def trainer_name(self):
         return decode_string(self._read(TRAINER_OFF + 4, 16))
 
-    @property
-    def tid(self):
-        return self._u16(TRAINER_OFF + 0x14)
+    @trainer_name.setter
+    def trainer_name(self, s):
+        self._write(TRAINER_OFF + 4, self._name_bytes(s), TRAINER_IDX)
+
+    rival_name = property(lambda s: decode_string(s._read(RIVAL_OFF, 16)),
+                          lambda s, v: s._write(RIVAL_OFF, s._name_bytes(v), RIVAL_IDX))
+    tid = property(lambda s: s._u16(TRAINER_OFF + 0x14), lambda s, v: s._tr16(0x14, v))
+    sid = property(lambda s: s._u16(TRAINER_OFF + 0x16), lambda s, v: s._tr16(0x16, v))
+    trainer_gender = property(lambda s: s._read(TRAINER_OFF + 0x21, 1)[0] & 1, lambda s, v: s._tr8(0x21, v))
 
     @property
-    def sid(self):
-        return self._u16(TRAINER_OFF + 0x16)
+    def play_time(self):
+        """(hours, minutes, seconds)"""
+        return self._u16(TRAINER_OFF + 0x24), self.raw[self.base + TRAINER_OFF + 0x26], self.raw[self.base + TRAINER_OFF + 0x27]
+
+    @play_time.setter
+    def play_time(self, hms):
+        self._write(TRAINER_OFF + 0x24, struct.pack("<HBB", *hms), TRAINER_IDX)
+
+    def change_owner(self, pk, old):
+        """If pk was caught by the trainer old = (name, tid, sid), make it belong to the current one.
+        Keeps it shiny or not shiny. Returns True if pk changed."""
+        if pk.is_empty or (pk.ot_name, pk.tid, pk.sid) != old:
+            return False
+        shiny = pk.is_shiny
+        pk.ot_name, pk.tid, pk.sid, pk.ot_gender = self.trainer_name, self.tid, self.sid, self.trainer_gender
+        if shiny and not pk.is_shiny:
+            pk.make_shiny()
+        elif pk.is_shiny and not shiny:
+            pk.pid ^= 0x10000000
+        return True
 
     # ---------- badges ----------
     @property
     def badge_flags(self):
         return self.raw[self.base + BADGE_OFF]
+
+    @badge_flags.setter
+    def badge_flags(self, v):
+        self._write(BADGE_OFF, bytes([v & 0xFF]), MONEY_IDX)
 
     @property
     def badges(self):

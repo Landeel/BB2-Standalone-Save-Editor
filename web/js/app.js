@@ -1,7 +1,7 @@
 "use strict";
 /* BB2 Save Editor (web) — UI. Mirrors the behaviour of the desktop app.py. */
 (function () {
-  const { PK5, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX, expForLevel, levelForExp, esc } = BB2;
+  const { PK5, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX, NAME_MAX, NATIONAL, DEX, expForLevel, levelForExp, esc } = BB2;
   const $ = (id) => document.getElementById(id);
   const VERSION = window.BB2_VERSION || "dev";
   const ROM_KEY = "rom-bundle";
@@ -134,13 +134,13 @@
     $("setup").hidden = true; $("editor").hidden = false;
     ["btnOpen", "btnSave", "capBox"].forEach((id) => ($(id).hidden = false));
     $("btnSave").textContent = "Download edited save";
-    $("trainer").innerHTML = `Trainer <b>${esc(s.trainerName)}</b> · TID ${String(s.tid).padStart(5, "0")} · SID ${String(s.sid).padStart(5, "0")} · <span class="muted">${esc(file.name)}</span>`;
+    showTrainer();
     const src = $("source");
     src.replaceChildren(...Array.from({ length: BOX_COUNT }, (_, b) => new Option(`Box ${b + 1}: ${s.boxName(b)}`, b + 1)));
     const lb = parseInt(BB2.store.get("box", "1"), 10);
     S.box = lb >= 1 && lb <= BOX_COUNT ? lb : 1;
     S.view = 0;
-    refreshCap(); refreshSlots(); refreshBag(); refreshCurrency();
+    refreshCap(); refreshSlots(); refreshBag(); refreshTrainer(); resetDex();
     selectSlot(0, 0);
     status(`Opened ${file.name}. Edit, then click “Download edited save” and put the file back in DeSmuME's Battery folder.`);
   }
@@ -969,22 +969,208 @@
     } else refreshBag();
   }
 
-  /* ---------------- money & BP ---------------- */
-  function refreshCurrency() { $("money").value = S.save.money; $("bp").value = S.save.bp; }
-  async function applyCurrency() {
-    let money, bp;
-    try { money = intOf($("money"), 0, MONEY_MAX, "Money"); bp = intOf($("bp"), 0, BP_MAX, "BP"); }
-    catch (e) { await info("Money & BP", e.message); return; }
-    if (money !== S.save.money) S.save.money = money;
-    if (bp !== S.save.bp) S.save.bp = bp;
-    mark(`Money set to ₽${BB2.fmt(money)}, BP set to ${bp}.`);
+  /* ---------------- Pokédex ---------------- */
+  const REGIONS = [["Kanto", 1, 151], ["Johto", 152, 251], ["Hoenn", 252, 386], ["Sinnoh", 387, 493], ["Unova", 494, 649],
+    ["Kalos", 650, 721], ["Alola", 722, 809], ["Galar & Hisui", 810, 905], ["Paldea", 906, 1025]];
+  const TYPE_NAMES = ["Normal", "Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost", "Steel",
+    "Fire", "Water", "Grass", "Electric", "Psychic", "Ice", "Dragon", "Dark", "Fairy"];
+  const STATE_NAMES = ["not seen", "seen", "caught"], STATE_CLASS = ["unseen", "seen", "caught"];
+  const DX = { built: false, sel: 1, shown: [] };  // sel and shown are National numbers
+  const dexNo = (n) => "No. " + String(n).padStart(4, "0");
+  const dexSp = (n) => NATIONAL[n - 1];
+  const dexGet = (n) => S.save.dexState(dexSp(n));
+  function dexSet(n, state) { return S.save.setDexState(dexSp(n), state, S.gd.personal[dexSp(n)].gender === 254); }
+  const dexCard = (n) => $("dexGrid").querySelector(`.dexcard[data-n="${n}"]`);
+
+  /** A new save was opened. */
+  function resetDex() { DX.built = false; if (S.tab === "dex") openDex(); }
+  function openDex() {
+    const why = S.save.dexProblem();
+    $("dexProblem").hidden = !why; $("dexMain").hidden = !!why;
+    if (why) { $("dexProblem").textContent = why + " To be safe, its Pokédex can't be edited here."; return; }
+    if (!DX.built) buildDex();
+  }
+  function buildDex() {
+    DX.built = true;
+    const gd = S.gd;
+    $("dexGrid").replaceChildren(...NATIONAL.map((sp, i) => {
+      const c = document.createElement("div");
+      c.className = "dexcard"; c.dataset.n = i + 1;
+      c.innerHTML = `<button class="ballbtn" tabindex="-1" aria-label="Switch ${esc(gd.speciesName(sp))} between not seen, seen and caught"><span class="ball"></span></button>` +
+        `<span class="no">${String(i + 1).padStart(4, "0")}</span><img data-sp="${sp}" alt=""><span class="nm">${esc(gd.speciesName(sp))}</span>`;
+      return c;
+    }));
+    if (DX.obs) DX.obs.disconnect();
+    DX.obs = new IntersectionObserver((ents) => ents.forEach((e) => {
+      if (!e.isIntersecting) return;
+      DX.obs.unobserve(e.target);
+      const u = S.gd.icon(+e.target.dataset.sp); if (u) e.target.src = u;
+    }), { root: $("dexGrid"), rootMargin: "300px" });
+    $("dexGrid").querySelectorAll("img").forEach((im) => DX.obs.observe(im));
+    filterDex();
+    selectDex(DX.shown.includes(DX.sel) ? DX.sel : DX.shown[0] || 1);
+  }
+  function paintDex(n) {
+    const c = dexCard(n), st = dexGet(n);
+    if (!c) return;
+    c.className = `dexcard ${STATE_CLASS[st]}${n === DX.sel ? " sel" : ""}`;
+    c.hidden = !DX.shownSet.has(n);
+    c.title = `${dexNo(n)} ${S.gd.speciesName(dexSp(n))}: ${STATE_NAMES[st]}`;
+  }
+  function countDex() {
+    let seen = 0, caught = 0;
+    for (let n = 1; n <= NATIONAL.length; n++) { const st = dexGet(n); if (st) seen++; if (st === DEX.CAUGHT) caught++; }
+    $("dexSeen").textContent = seen; $("dexCaught").textContent = caught;
+    $("dexTotal").textContent = `of ${NATIONAL.length}`;
+  }
+  function filterDex() {
+    const q = $("dexSearch").value.trim().toLowerCase(), show = $("dexShow").value, g = $("dexGen").value, r = g === "" ? null : REGIONS[+g];
+    const num = /^#?\d+$/.test(q) ? parseInt(q.replace("#", ""), 10) : null;
+    DX.shown = [];
+    for (let n = 1; n <= NATIONAL.length; n++) {
+      if (r && (n < r[1] || n > r[2])) continue;
+      if (num !== null ? n !== num : q && !S.gd.speciesName(dexSp(n)).toLowerCase().includes(q)) continue;
+      const st = dexGet(n);
+      if (show !== "all" && (show === "x" ? st === DEX.CAUGHT : st !== +show)) continue;
+      DX.shown.push(n);
+    }
+    DX.shownSet = new Set(DX.shown);
+    for (let n = 1; n <= NATIONAL.length; n++) paintDex(n);
+    $("dexShown").textContent = DX.shown.length;
+    $("dexBulk").querySelectorAll("button").forEach((b) => (b.disabled = !DX.shown.length));
+    countDex();
+  }
+  function showDexEntry() {
+    const n = DX.sel, sp = dexSp(n), gd = S.gd, st = dexGet(n), raw = gd.personal[sp].raw;
+    $("dexNo").textContent = dexNo(n);
+    $("dexName").textContent = gd.speciesName(sp);
+    $("dexEntry").className = "dexentry " + STATE_CLASS[st];
+    const u = gd.sprite(sp, false, gd.personal[sp].gender === 254); if (u) $("dexSprite").src = u; else $("dexSprite").removeAttribute("src");
+    $("dexTypes").innerHTML = [...new Set([raw[6], raw[7]])].map((t) => `<span class="ty ty-${(TYPE_NAMES[t] || "").toLowerCase()}">${TYPE_NAMES[t] || "?"}</span>`).join("");
+    $("dexState").querySelectorAll("button").forEach((b) => { b.classList.toggle("on", +b.dataset.state === st); b.setAttribute("aria-pressed", +b.dataset.state === st); });
+  }
+  function selectDex(n, scroll) {
+    const old = DX.sel;
+    DX.sel = n;
+    paintDex(old); paintDex(n);
+    const c = dexCard(n); if (c && scroll) c.scrollIntoView({ block: "nearest" });
+    showDexEntry();
+  }
+  function setDex(n, state) {
+    if (dexSet(n, state)) { countDex(); mark(`${S.gd.speciesName(dexSp(n))} set to ${STATE_NAMES[state]}.`); }
+    paintDex(n); if (n === DX.sel) showDexEntry();
+  }
+  async function bulkDex(state) {
+    const list = DX.shown.filter((n) => dexGet(n) !== state);
+    if (!list.length) { status(`All ${DX.shown.length} shown are already ${STATE_NAMES[state]}.`); return; }
+    if (!(await confirmYN("Change the Pokédex?", `Set ${list.length} Pokémon to ${STATE_NAMES[state]}?`))) return;
+    list.forEach((n) => dexSet(n, state));
+    filterDex(); showDexEntry();
+    mark(`${list.length} Pokédex entries set to ${STATE_NAMES[state]}.`);
+  }
+  function dexOwned() {
+    const own = new Set(), add = (pk) => { if (!pk.isEmpty && !pk.isEgg) own.add(pk.species); };
+    S.party.forEach(add);
+    for (let b = 0; b < BOX_COUNT; b++) for (let i = 0; i < BOX_SLOTS; i++) add(S.save.getBoxMon(b, i));
+    let k = 0;
+    for (let n = 1; n <= NATIONAL.length; n++) if (own.has(dexSp(n)) && dexSet(n, DEX.CAUGHT)) k++;
+    filterDex(); showDexEntry();
+    if (k) mark(`${k} Pokémon you own marked as caught.`); else status("Every Pokémon you own is already marked as caught.");
+  }
+  function wireDex() {
+    $("dexGen").replaceChildren(new Option("All regions", ""), ...REGIONS.map(([t], i) => new Option(t, i)));
+    $("dexSearch").oninput = $("dexGen").onchange = $("dexShow").onchange = () => {
+      filterDex(); $("dexGrid").scrollTop = 0;
+      if (DX.shown.length && !DX.shownSet.has(DX.sel)) selectDex(DX.shown[0]);
+    };
+    const next = (n) => (dexGet(n) + 1) % 3;
+    $("dexGrid").onclick = (e) => {
+      const c = e.target.closest(".dexcard"); if (!c) return;
+      const n = +c.dataset.n;
+      selectDex(n);
+      if (e.target.closest(".ballbtn")) setDex(n, next(n));
+      $("dexGrid").focus({ preventScroll: true });
+    };
+    $("dexGrid").onkeydown = (e) => {
+      if (e.key === " " || e.key === "Enter") { if (!e.ctrlKey && !e.metaKey && DX.shown.length) { e.preventDefault(); setDex(DX.sel, next(DX.sel)); } return; }
+      const cols = getComputedStyle($("dexGrid")).gridTemplateColumns.split(" ").length;
+      const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
+      if (!d || !DX.shown.length) return;
+      e.preventDefault();
+      const k = DX.shown.indexOf(DX.sel) + d;
+      if (k >= 0 && k < DX.shown.length) selectDex(DX.shown[k], true);
+    };
+    $("dexState").onclick = (e) => { const b = e.target.closest("button"); if (b) setDex(DX.sel, +b.dataset.state); };
+    $("dexBulk").onclick = (e) => { const b = e.target.closest("button"); if (b) bulkDex(+b.dataset.state); };
+    $("dexOwned").onclick = dexOwned;
+  }
+
+  /* ---------------- trainer ---------------- */
+  const BADGES = [["Basic", "Cheren"], ["Toxic", "Roxie"], ["Insect", "Burgh"], ["Bolt", "Elesa"], ["Quake", "Clay"], ["Jet", "Skyla"], ["Legend", "Drayden"], ["Wave", "Marlon"]];
+  const pad5 = (n) => String(n).padStart(5, "0");
+  function showTrainer() {
+    const s = S.save;
+    $("trainer").innerHTML = `Trainer <b>${esc(s.trainerName)}</b> · TID ${pad5(s.tid)} · SID ${pad5(s.sid)} · <span class="muted">${esc(s.name)}</span>`;
+  }
+  function refreshTrainer() {
+    const s = S.save, [h, m, sec] = s.playTime;
+    $("trName").value = s.trainerName; $("trRival").value = s.rivalName; $("trGender").value = s.trainerGender;
+    $("trTid").value = s.tid; $("trSid").value = s.sid;
+    $("trH").value = h; $("trM").value = m; $("trS").value = sec;
+    $("money").value = s.money; $("bp").value = s.bp;
+    $("trBadges").replaceChildren(...BADGES.map(([b, leader], i) => {
+      const l = document.createElement("label");
+      l.className = "check";
+      l.innerHTML = `<input type="checkbox" ${s.badgeFlags & (1 << i) ? "checked" : ""}> ${b} Badge <span class="muted small">${leader}</span>`;
+      return l;
+    }));
+  }
+  function nameOf(el, what) {
+    const v = el.value.trim();
+    if (!v) throw new Error(`${what} can't be empty.`);
+    if (v.length > NAME_MAX) throw new Error(`${what} can be at most ${NAME_MAX} characters.`);
+    return v;
+  }
+  async function applyTrainer() {
+    const s = S.save;
+    let name, rival, tid, sid, time, money, bp;
+    try {
+      name = nameOf($("trName"), "Your name"); rival = nameOf($("trRival"), "Your rival's name");
+      tid = intOf($("trTid"), 0, 65535, "Trainer ID"); sid = intOf($("trSid"), 0, 65535, "Secret ID");
+      time = [intOf($("trH"), 0, 999, "Hours"), intOf($("trM"), 0, 59, "Minutes"), intOf($("trS"), 0, 59, "Seconds")];
+      money = intOf($("money"), 0, MONEY_MAX, "Money"); bp = intOf($("bp"), 0, BP_MAX, "BP");
+    } catch (e) { await info("Trainer", e.message); return; }
+    const gender = +$("trGender").value, old = [s.trainerName, s.tid, s.sid], oldGender = s.trainerGender;
+    const who = name !== old[0] || tid !== old[1] || sid !== old[2] || gender !== oldGender;
+    if (name !== old[0]) s.trainerName = name;
+    if (rival !== s.rivalName) s.rivalName = rival;
+    if (tid !== s.tid) s.tid = tid;
+    if (sid !== s.sid) s.sid = sid;
+    if (gender !== oldGender) s.trainerGender = gender;
+    if (time.join() !== s.playTime.join()) s.playTime = time;
+    if (money !== s.money) s.money = money;
+    if (bp !== s.bp) s.bp = bp;
+    const flags = [...$("trBadges").querySelectorAll("input")].reduce((f, c, i) => f | (c.checked ? 1 << i : 0), 0);
+    if (flags !== s.badgeFlags) s.badgeFlags = flags;
+    let k = 0;
+    if (who && $("trOwn").checked) {
+      for (const pk of S.party) if (s.changeOwner(pk, old)) k++;
+      for (let b = 0; b < BOX_COUNT; b++) for (let i = 0; i < BOX_SLOTS; i++) {
+        const pk = s.getBoxMon(b, i);
+        if (s.changeOwner(pk, old)) { s.setBoxMon(b, i, pk); k++; }
+      }
+    }
+    showTrainer(); refreshTrainer(); refreshCap(); refreshSlots(S.sel);
+    if (k) onSlotSelect();
+    mark("Trainer updated" + (k ? `, along with ${k} of your Pokémon.` : "."));
   }
 
   /* ---------------- wiring ---------------- */
   function showTab(name) {
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
-    ["pk", "bag", "cur"].forEach((t) => ($("tab-" + t).hidden = t !== name));
+    ["pk", "bag", "dex", "cur"].forEach((t) => ($("tab-" + t).hidden = t !== name));
     S.tab = name;
+    if (name === "dex" && S.save) openDex();
   }
   const isROM = (f) => /\.nds$/i.test(f.name) || f.size > 8 * 1024 * 1024;
   async function handleFiles(files) {
@@ -1099,8 +1285,10 @@
     $("addClose").onclick = closeAddItems;
     $("dlgAdd").addEventListener("close", afterAddClosed);
 
-    // Money & BP
-    $("btnCur").onclick = applyCurrency;
+    wireDex();
+
+    // Trainer
+    $("btnCur").onclick = applyTrainer;
     document.querySelectorAll("[data-max]").forEach((b) => (b.onclick = () => ($(b.dataset.max).value = b.dataset.max === "money" ? MONEY_MAX : BP_MAX)));
 
     // global shortcuts
@@ -1108,7 +1296,8 @@
       if (!S.save || document.querySelector("dialog[open]")) return;
       const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
       if (mod && k === "s") { e.preventDefault(); downloadSave(); }
-      else if (mod && k === "enter" && S.tab !== "bag" && S.tab !== "cur") { e.preventDefault(); applyMon(); }
+      else if (mod && k === "enter" && S.tab === "pk") { e.preventDefault(); applyMon(); }
+      else if (mod && k === "enter" && S.tab === "cur") { e.preventDefault(); applyTrainer(); }
       else if (mod && k === "i") { e.preventDefault(); showTab("pk"); importDialog(); }
       else if (e.key === "Insert" && S.tab === "bag") { e.preventDefault(); openAddItems(); }
     });

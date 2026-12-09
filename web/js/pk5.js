@@ -109,6 +109,9 @@
     get nickname() { return decodeString(this.d, 0x48, 0x16); }
     set nickname(s) { this.d.set(encodeString(s, 11), 0x48); }
     get otName() { return decodeString(this.d, 0x68, 0x10); }
+    set otName(s) { this.d.set(encodeString(s, 8), 0x68); }
+    /** Original trainer's gender (0 male, 1 female), kept in the top bit of the met level. */
+    get otGender() { return this.d[0x84] >> 7; } set otGender(v) { this.d[0x84] = (this.d[0x84] & 0x7f) | ((v & 1) << 7); }
     get isShiny() { const p = this.pid; return (this.tid ^ this.sid ^ (p >>> 16) ^ (p & 0xffff)) < 8; }
     makeShiny() {
       const low = this.pid & 0xffff, high = this.tid ^ this.sid ^ low;
@@ -148,5 +151,5 @@
     toBytes() { w16(this.d, 6, checksum(this.d)); return encrypt(this.d); }
   }
 
-  Object.assign(BB2, { PK5, SIZE_STORED, SIZE_PARTY, decodeString, pkChecksum: checksum });
+  Object.assign(BB2, { PK5, encodeString, SIZE_STORED, SIZE_PARTY, decodeString, pkChecksum: checksum });
 })();

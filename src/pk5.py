@@ -197,6 +197,13 @@ class PK5:
     def ot_name(self):
         return decode_string(self.d[0x68:0x78])
 
+    @ot_name.setter
+    def ot_name(self, s):
+        self.d[0x68:0x78] = encode_string(s, 8)
+
+    # original trainer's gender (0 male, 1 female), kept in the top bit of the met level
+    ot_gender = property(lambda s: s.d[0x84] >> 7, lambda s, v: s._u8(0x84, (s.d[0x84] & 0x7F) | (v & 1) << 7))
+
     @property
     def is_shiny(self):
         p = self.pid

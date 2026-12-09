@@ -57,7 +57,7 @@
     <ul class="features">
       <li><b>Pokémon</b> Party and all 40 boxes: species, form, level, nature, ability (including the hack's new ones), item, moves with PP, IVs, EVs, gender, shiny. Copy, paste, clear and Showdown import.</li>
       <li><b>Bag</b> Every pocket with item icons, sorting, and an Add Items window that files each item into the right pocket.</li>
-      <li><b>Money &amp; BP</b> Up to ₽9,999,999 and 9,999 BP.</li>
+      <li><b>Pokédex &amp; Trainer</b> Set any National Dex entry to seen or caught, and edit your name, IDs, badges, money and BP.</li>
       <li><b>Safe saves</b> Block checksums, both save copies and the hack's B2DEXEXT seal are rebuilt, so the game doesn't call the save corrupted.</li>
     </ul>
     <p class="muted small">Prefer a program? The Windows version is on the <a href="https://github.com/Landeel/BB2-Standalone-Save-Editor/releases/latest" target="_blank" rel="noopener">releases page</a>,
@@ -69,7 +69,8 @@
     <nav class="tabs" role="tablist">
       <button role="tab" data-tab="pk" class="on">Pokémon</button>
       <button role="tab" data-tab="bag">Bag</button>
-      <button role="tab" data-tab="cur">Money &amp; BP</button>
+      <button role="tab" data-tab="dex">Pokédex</button>
+      <button role="tab" data-tab="cur">Trainer</button>
     </nav>
 
     <!-- Pokémon -->
@@ -174,15 +175,75 @@
       </div>
     </div>
 
-    <!-- Money & BP -->
-    <div class="tab" id="tab-cur" hidden>
-      <div class="card narrow">
-        <div class="grid3">
-          <label>Money (₽)</label><input id="money" type="number" min="0" max="9999999" class="num wide-num"><button data-max="money">Max</button>
-          <label>BP (Battle Points)</label><input id="bp" type="number" min="0" max="9999" class="num wide-num"><button data-max="bp">Max</button>
+    <!-- Pokédex -->
+    <div class="tab" id="tab-dex" hidden>
+      <div class="card narrow" id="dexProblem" hidden></div>
+      <div class="dex-layout" id="dexMain">
+        <div class="dex-main">
+          <div class="dex-head">
+            <h2>National Pokédex</h2>
+            <span class="dex-count"><span class="eye"></span> Seen <b id="dexSeen">0</b></span>
+            <span class="dex-count"><span class="ball"></span> Caught <b id="dexCaught">0</b></span>
+            <span class="muted" id="dexTotal"></span>
+          </div>
+          <div class="row gap wrap dex-tools">
+            <input id="dexSearch" placeholder="Search name or number…" autocomplete="off" spellcheck="false" aria-label="Search the Pokédex">
+            <select id="dexGen" aria-label="Region"></select>
+            <select id="dexShow" aria-label="Show">
+              <option value="all">All Pokémon</option><option value="2">Caught</option><option value="1">Seen, not caught</option>
+              <option value="0">Not seen</option><option value="x">Not caught</option>
+            </select>
+          </div>
+          <div id="dexGrid" class="dexgrid" tabindex="0" aria-label="Pokédex entries"></div>
         </div>
-        <button id="btnCur" class="primary wide">Apply</button>
-        <p class="muted small">Max ₽9,999,999 and 9,999 BP. BP is spent at the Battle Subway and PWT counters.</p>
+        <aside class="dex-side">
+          <div class="dexentry" id="dexEntry">
+            <div class="dexno" id="dexNo"></div>
+            <div class="spritebox"><img id="dexSprite" alt=""></div>
+            <div class="dexname" id="dexName"></div>
+            <div class="dextypes" id="dexTypes"></div>
+            <div class="seg" id="dexState">
+              <button data-state="0">Not seen</button><button data-state="1"><span class="eye"></span> Seen</button><button data-state="2"><span class="ball"></span> Caught</button>
+            </div>
+          </div>
+          <div class="dexbulk">
+            <button id="dexOwned" class="wide">Mark everything I own as caught</button>
+            <label>Mark all <b id="dexShown">0</b> shown as…</label>
+            <div class="seg" id="dexBulk"><button data-state="0">Not seen</button><button data-state="1">Seen</button><button data-state="2">Caught</button></div>
+          </div>
+          <p class="muted small">Click a Poké Ball to switch an entry between not seen, seen and caught. Arrow keys move; Space switches.</p>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Trainer -->
+    <div class="tab" id="tab-cur" hidden>
+      <div class="trainer-layout">
+        <div class="card">
+          <h3>Trainer card</h3>
+          <div class="tform">
+            <label for="trName">Name</label><input id="trName" maxlength="7" autocomplete="off" spellcheck="false">
+            <label for="trGender">Gender</label><select id="trGender"><option value="0">Male ♂</option><option value="1">Female ♀</option></select>
+            <label for="trTid">Trainer ID</label><input id="trTid" type="number" min="0" max="65535" class="num wide-num">
+            <label for="trSid">Secret ID</label><input id="trSid" type="number" min="0" max="65535" class="num wide-num">
+            <label for="trRival">Rival's name</label><input id="trRival" maxlength="7" autocomplete="off" spellcheck="false">
+            <label for="trH">Play time</label><span class="row gap"><input id="trH" type="number" min="0" max="999" class="num" aria-label="Hours"> : <input id="trM" type="number" min="0" max="59" class="num" aria-label="Minutes"> : <input id="trS" type="number" min="0" max="59" class="num" aria-label="Seconds"></span>
+          </div>
+          <label class="check"><input type="checkbox" id="trOwn" checked> Update my Pokémon to match</label>
+          <p class="muted small">A Pokémon is yours when its trainer name and IDs match these. With this off, changing your name or IDs makes
+            every Pokémon you own count as traded, and high-level ones may not obey.</p>
+        </div>
+        <div class="card">
+          <h3>Gym Badges</h3>
+          <div class="badges" id="trBadges"></div>
+          <p class="muted small">Badges set which Pokémon obey you and your level cap. They don't change the story.</p>
+          <h3>Money &amp; BP</h3>
+          <div class="grid3">
+            <label for="money">Money (₽)</label><input id="money" type="number" min="0" max="9999999" class="num wide-num"><button data-max="money">Max</button>
+            <label for="bp">BP (Battle Points)</label><input id="bp" type="number" min="0" max="9999" class="num wide-num"><button data-max="bp">Max</button>
+          </div>
+        </div>
+        <button id="btnCur" class="primary wide">Apply trainer changes</button>
       </div>
     </div>
   </section>
@@ -243,6 +304,7 @@
 <script src="js/difflib.js"></script>
 <script src="js/pk5.js"></script>
 <script src="js/save5.js"></script>
+<script src="js/natdex.js"></script>
 <script src="js/formnames.js"></script>
 <script src="js/gamedata.js"></script>
 <script src="js/smogon.js"></script>

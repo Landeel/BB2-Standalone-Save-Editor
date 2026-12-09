@@ -31,3 +31,21 @@ The live B2DEXEXT slot is the one whose header counter (u32 at +0x14) equals the
 - **+0x54, self:** `SHA256(the 0x80-byte header with +0x54..+0x74 zeroed + payload)`. The payload length is the u32 at +0x0C.
 
 Files: `rom.py` (NDS/NARC/text reader), `gamedata.py` (names, base stats, EXP curves), `pk5.py` (Pokémon encryption and fields), `save5.py` (save layout and checksums), `app.py` (UI).
+
+## Pokédex
+
+The flags are kept three times and must agree:
+
+1. the original block at `0x21400` (0x4DC bytes, magic `0xBEEFCAFE`), for species 1-649: bit `species - 1`, nine fields of
+   0x54 bytes from `0x08`, then language flags at `0x328` (bit `(species - 1) * 7 + language`, species 1-493);
+2. the hack's dex, at the start of the live B2DEXEXT payload, for every species: bit `species`, nine fields of 0x200 bytes,
+   seven language fields from `0x1200`, and at `0x2000` a u16 per species with the form the dex shows (`0xFFFF` = not seen);
+3. a copy of the original block at `0x4000` in the same payload.
+
+The nine fields: caught; seen male/genderless, female, shiny male, shiny female; and the same four for which one the dex
+shows (exactly one is set for a seen species). The payload is covered by the B2DEXEXT seal.
+
+## Trainer
+
+Block `0x19400`: name at `+0x04` (7 characters), TID `+0x14`, SID `+0x16`, language `+0x1E`, gender `+0x21`, play time `+0x24`
+(u16 hours, u8 minutes, u8 seconds). Badges are bit flags at `0x21104`; the rival's name is at `0x23BA4`.

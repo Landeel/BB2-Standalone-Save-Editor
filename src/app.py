@@ -42,7 +42,9 @@ from gamedata import GameData, exp_for_level, level_for_exp  # noqa: E402
 from pk5 import PK5, STAT_NAMES  # noqa: E402
 import smogon  # noqa: E402
 import updater  # noqa: E402
-from save5 import BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX  # noqa: E402
+from save5 import BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX, NAME_MAX  # noqa: E402
+from save5 import UNSEEN, SEEN, CAUGHT  # noqa: E402
+from natdex import NATIONAL  # noqa: E402
 
 ID_RE = re.compile(r"\((\d+)\)\s*$")
 STAT_LABELS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"]  # display order
@@ -53,6 +55,13 @@ GENDER_CHOICES = ["Male ♂", "Female ♀", "Genderless"]
 # (cap, the battle that raises it). No cap after the Champion.
 LEVEL_CAPS = [(15, "Cheren"), (21, "Roxie"), (28, "Burgh"), (34, "Elesa"), (38, "Clay"),
               (45, "Skyla"), (53, "Drayden"), (58, "Marlon"), (74, "Iris")]
+
+REGIONS = [("Kanto", 1, 151), ("Johto", 152, 251), ("Hoenn", 252, 386), ("Sinnoh", 387, 493), ("Unova", 494, 649),
+           ("Kalos", 650, 721), ("Alola", 722, 809), ("Galar & Hisui", 810, 905), ("Paldea", 906, 1025)]
+DEX_FILTERS = ["All Pokémon", "Caught", "Seen, not caught", "Not seen", "Not caught"]
+DEX_STATES = {UNSEEN: "Not seen", SEEN: "Seen", CAUGHT: "Caught"}
+BADGES = [("Basic", "Cheren"), ("Toxic", "Roxie"), ("Insect", "Burgh"), ("Bolt", "Elesa"),
+          ("Quake", "Clay"), ("Jet", "Skyla"), ("Legend", "Drayden"), ("Wave", "Marlon")]
 
 HP_TYPES = ["Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost", "Steel",
             "Fire", "Water", "Grass", "Electric", "Psychic", "Ice", "Dragon", "Dark"]
@@ -750,10 +759,15 @@ class App(tk.Tk):
         nb.add(self.pk_tab, text="Pokémon")
         nb.add(self.bag_tab, text="Bag")
         self.cur_tab = ttk.Frame(nb, padding=16)
-        nb.add(self.cur_tab, text="Money & BP")
+        self.dex_tab = ttk.Frame(nb, padding=6)
+        nb.add(self.dex_tab, text="Pokédex")
+        nb.add(self.cur_tab, text="Trainer")
+        nb.bind("<<NotebookTabChanged>>", lambda e: self._load_dex_icons())
+        self.nb = nb
         self._build_currency_tab()
         self._build_pk_tab()
         self._build_bag_tab()
+        self._build_dex_tab()
 
         ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w", padding=4).pack(fill="x", side="bottom")
 
@@ -975,39 +989,316 @@ class App(tk.Tk):
                               "New items go into the right pocket automatically.",
                   foreground="#666").grid(row=6, column=0, columnspan=4, sticky="w", pady=12)
 
+    # ---------------- Pokedex ----------------
+    def _build_dex_tab(self):
+        self._dex_icon_job = None
+        self.dex_msg = ttk.Label(self.dex_tab, text="Open a save to see its Pokédex.", foreground="#666")
+        self.dex_msg.pack(anchor="w")
+        self.dex_body = ttk.Frame(self.dex_tab)
+        left = ttk.Frame(self.dex_body)
+        left.pack(side="left", fill="both", expand=True)
+        bar = ttk.Frame(left)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Search").pack(side="left", padx=(0, 4))
+        self.v_dex_search = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.v_dex_search, width=20).pack(side="left")
+        self.dex_region = ttk.Combobox(bar, state="readonly", width=15, values=["All regions"] + [r[0] for r in REGIONS])
+        self.dex_show = ttk.Combobox(bar, state="readonly", width=16, values=DEX_FILTERS)
+        for w in (self.dex_region, self.dex_show):
+            w.current(0)
+            w.pack(side="left", padx=(8, 0))
+            w.bind("<<ComboboxSelected>>", lambda e: self.filter_dex())
+        self.v_dex_search.trace_add("write", lambda *a: self.filter_dex())
+        self.dex_count = ttk.Label(bar, font=("Segoe UI", 10, "bold"))
+        self.dex_count.pack(side="right")
+
+        box = ttk.Frame(left)
+        box.pack(fill="both", expand=True, pady=4)
+        self.dex_tree = ttk.Treeview(box, columns=("no", "state"), show="tree headings", style="Bag.Treeview", selectmode="extended")
+        self.dex_tree.heading("#0", text="Pokémon")
+        self.dex_tree.heading("no", text="No.")
+        self.dex_tree.heading("state", text="Status")
+        self.dex_tree.column("#0", width=260)
+        self.dex_tree.column("no", width=70, anchor="center", stretch=False)
+        self.dex_tree.column("state", width=120, anchor="center", stretch=False)
+        sb = ttk.Scrollbar(box, command=self.dex_tree.yview)
+        self.dex_tree.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.dex_tree.pack(side="left", fill="both", expand=True)
+        self.dex_tree.tag_configure("s%d" % UNSEEN, foreground="#9a9a9a")
+        self.dex_tree.tag_configure("s%d" % CAUGHT, background="#e3f0fb")
+        self.dex_tree.bind("<<TreeviewSelect>>", lambda e: self.show_dex_entry())
+        self.dex_tree.bind("<Double-1>", lambda e: self.cycle_dex() if self.dex_tree.identify_row(e.y) else None)
+        self.dex_tree.bind("<space>", lambda e: (self.cycle_dex(), "break")[1])
+        self.dex_tree.bind("<Control-a>", lambda e: (self.dex_tree.selection_set(self.dex_tree.get_children()), "break")[1])
+
+        right = ttk.Frame(self.dex_body, padding=(14, 0))
+        right.pack(side="left", fill="y")
+        self.dex_no = ttk.Label(right, foreground="#1f4f7a")
+        self.dex_no.pack()
+        pic = ttk.Frame(right, width=230, height=200)
+        pic.pack_propagate(False)
+        pic.pack()
+        self.dex_pic = ttk.Label(pic, anchor="center")
+        self.dex_pic.pack(fill="both", expand=True)
+        self.dex_name = ttk.Label(right, font=("Segoe UI", 13, "bold"))
+        self.dex_name.pack()
+        self.dex_status = ttk.Label(right, foreground="#666")
+        self.dex_status.pack(pady=(0, 8))
+        ttk.Label(right, text="Set the selected Pokémon to").pack(anchor="w")
+        row = ttk.Frame(right)
+        row.pack(fill="x", pady=(2, 10))
+        for st, label in DEX_STATES.items():
+            ttk.Button(row, text=label, command=lambda st=st: self.set_dex(st)).pack(side="left", expand=True, fill="x")
+        ttk.Button(right, text="Select all shown  (Ctrl+A)",
+                   command=lambda: self.dex_tree.selection_set(self.dex_tree.get_children())).pack(fill="x")
+        ttk.Button(right, text="Mark everything I own as caught", command=self.dex_owned).pack(fill="x", pady=4)
+        ttk.Label(right, text="Double-click or press Space to switch between\nnot seen, seen and caught. Select several with\n"
+                              "Ctrl or Shift.", foreground="#666").pack(anchor="w", pady=6)
+
+    def refresh_dex(self):
+        """Rebuild the Pokedex list for a newly opened save."""
+        why = self.save.dex_problem()
+        self.dex_body.pack_forget()
+        if why:
+            self.dex_msg.config(text=why + " To be safe, its Pokédex can't be edited here.")
+            self.dex_msg.pack(anchor="w")
+            return
+        self.dex_msg.pack_forget()
+        self.dex_body.pack(fill="both", expand=True)
+        self.filter_dex()
+        if self.dex_tree.get_children():
+            self.dex_tree.selection_set(self.dex_tree.get_children()[0])
+
+    def _dex_icon(self, sp, load=False):
+        key = (sp, False)
+        if key not in self._icon_photos and load:
+            self._icon_photos[key] = self._photo(self.gd.icon_png(sp)) or self.blank_icon
+        return self._icon_photos.get(key)
+
+    def _dex_row(self, n, st):
+        return {"values": ("%04d" % n, DEX_STATES[st] if st else "—"), "tags": ("s%d" % st,)}
+
+    def filter_dex(self):
+        if not self.save or self.save.dex_problem():
+            return
+        q, show, r = self.v_dex_search.get().strip().lower(), self.dex_show.current(), self.dex_region.current()
+        num = int(q.lstrip("#")) if q.lstrip("#").isdigit() else None
+        keep = set(self.dex_tree.selection())
+        self.dex_tree.delete(*self.dex_tree.get_children())
+        for n, sp in enumerate(NATIONAL, 1):
+            name = self.gd.species_name(sp)
+            if r and not REGIONS[r - 1][1] <= n <= REGIONS[r - 1][2]:
+                continue
+            if (n != num) if num is not None else (q not in name.lower()):
+                continue
+            st = self.save.dex_state(sp)
+            if not (True, st == CAUGHT, st == SEEN, st == UNSEEN, st != CAUGHT)[show]:
+                continue
+            self.dex_tree.insert("", "end", iid=str(n), text="  " + name,
+                                 image=self._dex_icon(sp) or self.blank_icon, **self._dex_row(n, st))
+        keep = [i for i in keep if self.dex_tree.exists(i)]
+        if keep:
+            self.dex_tree.selection_set(keep)
+        self.count_dex()
+        self._load_dex_icons()
+
+    def _load_dex_icons(self):
+        """Draw the list's icons a few at a time, so the window stays responsive."""
+        if self._dex_icon_job:
+            self.after_cancel(self._dex_icon_job)
+            self._dex_icon_job = None
+        if not self.save or self.nb.select() != str(self.dex_tab):
+            return
+        todo = [i for i in self.dex_tree.get_children() if self._dex_icon(NATIONAL[int(i) - 1]) is None]
+
+        def step():
+            self._dex_icon_job = None
+            for i in todo[:12]:
+                if self.dex_tree.exists(i):
+                    self.dex_tree.item(i, image=self._dex_icon(NATIONAL[int(i) - 1], load=True))
+            del todo[:12]
+            if todo:
+                self._dex_icon_job = self.after(10, step)
+        if todo:
+            self._dex_icon_job = self.after(10, step)
+
+    def count_dex(self):
+        sts = [self.save.dex_state(sp) for sp in NATIONAL]
+        self.dex_count.config(text="Seen %d    Caught %d    of %d" % (sum(1 for x in sts if x), sts.count(CAUGHT), len(sts)))
+
+    def show_dex_entry(self):
+        sel = self.dex_tree.selection()
+        if not sel:
+            return
+        n = int(self.dex_tree.focus() if self.dex_tree.focus() in sel else sel[0])
+        sp = NATIONAL[n - 1]
+        self.dex_no.config(text="No. %04d" % n)
+        self.dex_name.config(text=self.gd.species_name(sp))
+        self.dex_status.config(text=DEX_STATES[self.save.dex_state(sp)] + ("   (%d selected)" % len(sel) if len(sel) > 1 else ""))
+        self._dex_photo = self._photo(self.gd.sprite_png(sp, False, self.gd.personal[sp].gender == 254))
+        self.dex_pic.config(image=self._dex_photo or "")
+
+    def _set_dex_one(self, n, st):
+        sp = NATIONAL[n - 1]
+        changed = self.save.set_dex_state(sp, st, self.gd.personal[sp].gender == 254)
+        if changed and self.dex_tree.exists(str(n)):
+            self.dex_tree.item(str(n), **self._dex_row(n, st))
+        return changed
+
+    def set_dex(self, st):
+        sel = [int(i) for i in self.dex_tree.selection()]
+        if not sel:
+            return
+        if len(sel) > 20 and not messagebox.askyesno("Change the Pokédex?", "Set %d Pokémon to %s?" % (len(sel), DEX_STATES[st].lower())):
+            return
+        k = sum(self._set_dex_one(n, st) for n in sel)
+        self.count_dex()
+        self.show_dex_entry()
+        if k:
+            what = self.gd.species_name(NATIONAL[sel[0] - 1]) if len(sel) == 1 else "%d Pokédex entries" % k
+            self.mark("%s set to %s." % (what, DEX_STATES[st].lower()))
+
+    def cycle_dex(self):
+        sel = self.dex_tree.selection()
+        if sel:
+            first = self.dex_tree.focus() if self.dex_tree.focus() in sel else sel[0]
+            self.set_dex((self.save.dex_state(NATIONAL[int(first) - 1]) + 1) % 3)
+
+    def dex_owned(self):
+        mons = list(self.party) + [self.save.get_box_mon(b, i) for b in range(BOX_COUNT) for i in range(BOX_SLOTS)]
+        own = {pk.species for pk in mons if not pk.is_empty and not pk.is_egg}
+        k = sum(self._set_dex_one(n, CAUGHT) for n, sp in enumerate(NATIONAL, 1) if sp in own)
+        self.count_dex()
+        self.show_dex_entry()
+        if k:
+            self.mark("%d Pokémon you own marked as caught." % k)
+        else:
+            self.status.set("Every Pokémon you own is already marked as caught.")
+
+    # ---------------- trainer ----------------
     def _build_currency_tab(self):
-        f = self.cur_tab
+        cols = ttk.Frame(self.cur_tab)
+        cols.pack(anchor="w")
+        f = ttk.LabelFrame(cols, text="Trainer card", padding=12)
+        f.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 12))
+        self.w_tr_name = ttk.Entry(f, width=16)
+        self.w_tr_gender = ttk.Combobox(f, state="readonly", values=GENDER_CHOICES[:2], width=13)
+        self.w_tr_tid = ttk.Spinbox(f, from_=0, to=65535, width=10)
+        self.w_tr_sid = ttk.Spinbox(f, from_=0, to=65535, width=10)
+        self.w_tr_rival = ttk.Entry(f, width=16)
+        time_row = ttk.Frame(f)
+        self.w_tr_time = []
+        for k, top in enumerate((999, 59, 59)):
+            if k:
+                ttk.Label(time_row, text=":").pack(side="left", padx=2)
+            w = ttk.Spinbox(time_row, from_=0, to=top, width=5)
+            w.pack(side="left")
+            self.w_tr_time.append(w)
+        rows = [("Name", self.w_tr_name), ("Gender", self.w_tr_gender), ("Trainer ID", self.w_tr_tid),
+                ("Secret ID", self.w_tr_sid), ("Rival's name", self.w_tr_rival), ("Play time (h : m : s)", time_row)]
+        for r, (label, w) in enumerate(rows):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=4)
+            w.grid(row=r, column=1, sticky="w", padx=(10, 0))
+        self.v_tr_own = tk.BooleanVar(value=True)
+        ttk.Checkbutton(f, text="Update my Pokémon to match", variable=self.v_tr_own).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 2))
+        ttk.Label(f, text="A Pokémon is yours when its trainer name and IDs match these. With this\noff, changing your name or IDs "
+                          "makes every Pokémon you own count as\ntraded, and high-level ones may not obey.",
+                  foreground="#666").grid(row=7, column=0, columnspan=2, sticky="w")
+
+        g = ttk.LabelFrame(cols, text="Gym Badges", padding=12)
+        g.grid(row=0, column=1, sticky="nsew")
+        self.v_badges = []
+        for i, (badge, leader) in enumerate(BADGES):
+            v = tk.BooleanVar()
+            ttk.Checkbutton(g, text="%s Badge (%s)" % (badge, leader), variable=v).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 14), pady=2)
+            self.v_badges.append(v)
+        ttk.Label(g, text="Badges set which Pokémon obey you and your level cap.\nThey don't change the story.",
+                  foreground="#666").grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        f = ttk.LabelFrame(cols, text="Money & BP", padding=12)
+        f.grid(row=1, column=1, sticky="nsew", pady=(10, 0))
         self.w_money = ttk.Spinbox(f, from_=0, to=MONEY_MAX, increment=1000, width=12)
         self.w_bp = ttk.Spinbox(f, from_=0, to=BP_MAX, increment=10, width=12)
         rows = [("Money (₽)", self.w_money, MONEY_MAX), ("BP (Battle Points)", self.w_bp, BP_MAX)]
         for r, (label, w, mx) in enumerate(rows):
-            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=6)
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=4)
             w.grid(row=r, column=1, sticky="w", padx=8)
             ttk.Button(f, text="Max", command=lambda w=w, mx=mx: self._setw(w, mx)).grid(row=r, column=2, padx=4)
-            ttk.Label(f, text="max %s" % format(mx, ","), foreground="#666").grid(row=r, column=3, sticky="w")
-        ttk.Button(f, text="Apply", command=self.apply_currency).grid(row=2, column=0, columnspan=3, sticky="ew", pady=14)
-        ttk.Label(f, text="BP is spent at the Battle Subway and PWT counters.", foreground="#666").grid(
-            row=3, column=0, columnspan=4, sticky="w")
+        ttk.Button(cols, text="Apply trainer changes", command=self.apply_trainer).grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=14, ipady=3)
 
-    def refresh_currency(self):
-        if self.save:
-            self._setw(self.w_money, self.save.money)
-            self._setw(self.w_bp, self.save.bp)
+    def show_trainer(self):
+        s = self.save
+        self.trainer_lbl.config(text="Trainer: %s   TID %05d   SID %05d   File: %s"
+                                % (s.trainer_name, s.tid, s.sid, os.path.basename(s.path)))
 
-    def apply_currency(self):
-        if not self.save:
+    def refresh_trainer(self):
+        s = self.save
+        if not s:
+            return
+        self._setw(self.w_tr_name, s.trainer_name)
+        self._setw(self.w_tr_rival, s.rival_name)
+        self.w_tr_gender.current(s.trainer_gender)
+        self._setw(self.w_tr_tid, s.tid)
+        self._setw(self.w_tr_sid, s.sid)
+        for w, v in zip(self.w_tr_time, s.play_time):
+            self._setw(w, v)
+        for i, v in enumerate(self.v_badges):
+            v.set(bool(s.badge_flags >> i & 1))
+        self._setw(self.w_money, s.money)
+        self._setw(self.w_bp, s.bp)
+
+    @staticmethod
+    def _trainer_name(w, what):
+        v = w.get().strip()
+        if not v:
+            raise ValueError("%s can't be empty." % what)
+        if len(v) > NAME_MAX:
+            raise ValueError("%s can be at most %d characters." % (what, NAME_MAX))
+        return v
+
+    def apply_trainer(self):
+        s = self.save
+        if not s:
             return
         try:
-            money = self._int(self.w_money, 0, MONEY_MAX, "Money")
-            bp = self._int(self.w_bp, 0, BP_MAX, "BP")
+            new = {"trainer_name": self._trainer_name(self.w_tr_name, "Your name"),
+                   "rival_name": self._trainer_name(self.w_tr_rival, "Your rival's name"),
+                   "tid": self._int(self.w_tr_tid, 0, 65535, "Trainer ID"),
+                   "sid": self._int(self.w_tr_sid, 0, 65535, "Secret ID"),
+                   "trainer_gender": self.w_tr_gender.current(),
+                   "play_time": tuple(self._int(w, 0, top, what) for w, top, what in
+                                      zip(self.w_tr_time, (999, 59, 59), ("Hours", "Minutes", "Seconds"))),
+                   "badge_flags": sum(1 << i for i, v in enumerate(self.v_badges) if v.get()),
+                   "money": self._int(self.w_money, 0, MONEY_MAX, "Money"),
+                   "bp": self._int(self.w_bp, 0, BP_MAX, "BP")}
         except ValueError as e:
-            messagebox.showerror("Money & BP", str(e))
+            messagebox.showerror("Trainer", str(e))
             return
-        if money != self.save.money:
-            self.save.money = money
-        if bp != self.save.bp:
-            self.save.bp = bp
-        self.mark("Money set to ₽%s, BP set to %d." % (format(money, ","), bp))
+        old = (s.trainer_name, s.tid, s.sid)
+        changed = {k for k, v in new.items() if v != getattr(s, k)}
+        for k in changed:
+            setattr(s, k, new[k])
+        mons = 0
+        if changed & {"trainer_name", "tid", "sid", "trainer_gender"} and self.v_tr_own.get():
+            mons = sum(s.change_owner(pk, old) for pk in self.party)
+            for b in range(BOX_COUNT):
+                for i in range(BOX_SLOTS):
+                    pk = s.get_box_mon(b, i)
+                    if s.change_owner(pk, old):
+                        s.set_box_mon(b, i, pk)
+                        mons += 1
+        self.show_trainer()
+        self.refresh_trainer()
+        self.refresh_cap()
+        self.refresh_slots(keep=self.sel)
+        if mons:
+            self.on_slot_select()
+        if changed:
+            self.mark("Trainer updated%s." % (", along with %d of your Pokémon" % mons if mons else ""))
+        else:
+            self.status.set("Nothing to change.")
 
     # ---------------- helpers ----------------
     @staticmethod
@@ -1115,8 +1406,7 @@ class App(tk.Tk):
         self.party = s.get_party()
         self.modified = False
         self.backed_up = False
-        self.trainer_lbl.config(text="Trainer: %s   TID %05d   SID %05d   File: %s"
-                                % (s.trainer_name, s.tid, s.sid, os.path.basename(path)))
+        self.show_trainer()
         self.refresh_cap()
         self.pc.box_combo["values"] = ["Box %d: %s" % (b + 1, s.box_name(b)) for b in range(BOX_COUNT)]
         try:
@@ -1128,7 +1418,8 @@ class App(tk.Tk):
         self.refresh_slots(keep=0)
         self.on_slot_select()
         self.refresh_bag()
-        self.refresh_currency()
+        self.refresh_trainer()
+        self.refresh_dex()
         self.status.set("Opened %s. Close the game in DeSmuME before saving edits." % path)
 
     def _write(self, path):
@@ -1175,7 +1466,8 @@ class App(tk.Tk):
         def in_text(e):
             return isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, ttk.Spinbox, ttk.Combobox))
         self.bind_all("<Control-s>", lambda e: self.do_save())
-        self.bind_all("<Control-Return>", lambda e: self.apply_mon())
+        self.bind_all("<Control-Return>", lambda e: self.apply_trainer() if self.nb.select() == str(self.cur_tab)
+                      else self.apply_mon() if self.nb.select() == str(self.pk_tab) else None)
         self.bind_all("<Control-i>", lambda e: self.import_set_dialog())
         for c in (self.pc.party_c, self.pc.box_c):
             c.bind("<Control-c>", lambda e: self.copy_slot())

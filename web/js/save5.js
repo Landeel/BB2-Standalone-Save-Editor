@@ -1,7 +1,7 @@
 "use strict";
 /* Boundless Black 2 save file (expanded Black 2 layout). Port of save5.py; see docs/SAVE_FORMAT.md. */
 (function () {
-  const { u16, u32, w16, w32, crc16, PK5, SIZE_STORED, SIZE_PARTY, decodeString } = BB2;
+  const { u16, u32, w16, w32, crc16, PK5, SIZE_STORED, SIZE_PARTY, decodeString, encodeString } = BB2;
 
   const RAW_SIZE = 0x100000, COPY_BASES = [0x00000, 0xc5000], COPY_SPAN = 0x36300;
   const TABLE_OFF = 0x36200, TABLE_ENTRIES = 90;
@@ -31,6 +31,16 @@
   if (BLOCKS.length !== TABLE_ENTRIES) throw new Error("block table size");
 
   const DEXEXT_SLOTS = [0x80000, 0xa0000];
+  /* Pokédex: the original block (species 1-649) and the hack's dex in the live B2DEXEXT payload hold the
+     same flags, and the payload also keeps a copy of the original block. See the notes in save5.py. */
+  const blockIdx = (off) => BLOCKS.findIndex(([o]) => o === off);
+  const DEX_OFF = 0x21400, DEX_LEN = 0x4dc, DEX_IDX = blockIdx(DEX_OFF);
+  const DEX_FIELD = 0x08, DEX_FIELD_LEN = 0x54, DEX_LANG = 0x328, DEX_LAST = 649, DEX_LANG_LAST = 493;
+  const EXT_FIELD_LEN = 0x200, EXT_LANG = 0x1200, EXT_FORMS = 0x2000, EXT_DEX_COPY = 0x4000, EXT_MAX = 0x1000;
+  const F_CAUGHT = 0, F_SEEN = 1, F_SHOWN = 5;  // seen / shown: male, female, shiny male, shiny female
+  const LANG_INDEX = { 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 7: 5, 8: 6 };
+  const DEX = { UNSEEN: 0, SEEN: 1, CAUGHT: 2 };
+  const TRAINER_IDX = blockIdx(TRAINER_OFF), RIVAL_OFF = 0x23ba4, RIVAL_IDX = blockIdx(0x23b00), NAME_MAX = 7;
   const DIGEST_SALT = new TextEncoder().encode("B2DEX-native-v2\0");
 
   const boxBlock = (box) => box < 24 ? [0x400 + box * 0x1000, BOX_LEN, 1 + box] : [0x25f00 + (box - 24) * 0x1000, BOX_LEN, 73 + (box - 24)];
@@ -101,11 +111,87 @@
       return bad;
     }
 
+    /* ---- Pokédex ---- */
+    /** null if this save's Pokédex can be edited, else why not. */
+    dexProblem() {
+      const slot = this._liveDexext();
+      if (slot === null) return "The hack's Pokédex data doesn't match this save's counter.";
+      if (u32(this.raw, slot + 0x0c) < EXT_DEX_COPY + DEX_LEN || u32(this.raw, slot + 0x10) !== EXT_MAX)
+        return "The hack's Pokédex data has a layout this editor doesn't know.";
+      const copy = slot + 0x80 + EXT_DEX_COPY, main = this._read(DEX_OFF, DEX_LEN);
+      if (this._u32(DEX_OFF) !== 0xbeefcafe || !main.every((v, i) => this.raw[copy + i] === v))
+        return "The two copies of this save's Pokédex don't agree.";
+      return null;
+    }
+    _putBit(o, mask, on) { if (on) this.raw[o] |= mask; else this.raw[o] &= ~mask; }
+    /** Read (on undefined) or set one flag in the hack's dex, and in the original one for species 1-649. */
+    _dexBit(field, sp, on) {
+      const o = this._liveDexext() + 0x80 + field * EXT_FIELD_LEN + (sp >> 3), mask = 1 << (sp & 7);
+      if (on === undefined) return !!(this.raw[o] & mask);
+      this._putBit(o, mask, on);
+      if (sp <= DEX_LAST) {
+        const b = sp - 1;
+        this._putBit(this.base + DEX_OFF + DEX_FIELD + field * DEX_FIELD_LEN + (b >> 3), 1 << (b & 7), on);
+      }
+    }
+    _dexLang(sp, lang, on) {
+      if (sp > DEX_LANG_LAST) return;
+      this._putBit(this._liveDexext() + 0x80 + EXT_LANG + lang * EXT_FIELD_LEN + (sp >> 3), 1 << (sp & 7), on);
+      const b = (sp - 1) * 7 + lang;
+      this._putBit(this.base + DEX_OFF + DEX_LANG + (b >> 3), 1 << (b & 7), on);
+    }
+    dexState(sp) {
+      if (this._dexBit(F_CAUGHT, sp)) return DEX.CAUGHT;
+      return [0, 1, 2, 3].some((k) => this._dexBit(F_SEEN + k, sp)) ? DEX.SEEN : DEX.UNSEEN;
+    }
+    /** Make a species unseen, seen or caught, keeping what the dex already shows for it. */
+    setDexState(sp, state, femaleOnly = false) {
+      const was = this.dexState(sp);
+      if (state === was) return false;
+      const ext = this._liveDexext() + 0x80;
+      if (state === DEX.UNSEEN) {
+        for (let f = 0; f < 9; f++) this._dexBit(f, sp, false);
+        w16(this.raw, ext + EXT_FORMS + sp * 2, 0xffff);
+      } else {
+        if (was === DEX.UNSEEN) {  // seen as the male (or only) kind, like a first encounter
+          const k = femaleOnly ? 1 : 0;
+          this._dexBit(F_SEEN + k, sp, true); this._dexBit(F_SHOWN + k, sp, true);
+          w16(this.raw, ext + EXT_FORMS + sp * 2, 0);
+        }
+        this._dexBit(F_CAUGHT, sp, state === DEX.CAUGHT);
+      }
+      if (state === DEX.CAUGHT) this._dexLang(sp, LANG_INDEX[this._read(TRAINER_OFF + 0x1e, 1)[0]] ?? 1, true);
+      else for (let l = 0; l < 7; l++) this._dexLang(sp, l, false);
+      this.dirty.add(DEX_IDX);
+      this.raw.set(this._read(DEX_OFF, DEX_LEN).slice(), ext + EXT_DEX_COPY);
+      return true;
+    }
+
     /* ---- trainer, badges, currencies ---- */
     get trainerName() { return decodeString(this._read(TRAINER_OFF + 4, 16), 0, 16); }
-    get tid() { return this._u16(TRAINER_OFF + 0x14); }
-    get sid() { return this._u16(TRAINER_OFF + 0x16); }
+    set trainerName(v) { this._write(TRAINER_OFF + 4, encodeString(v, 8), TRAINER_IDX); }
+    get rivalName() { return decodeString(this._read(RIVAL_OFF, 16), 0, 16); }
+    set rivalName(v) { this._write(RIVAL_OFF, encodeString(v, 8), RIVAL_IDX); }
+    _tr16(o, v) { const b = new Uint8Array(2); w16(b, 0, v); this._write(TRAINER_OFF + o, b, TRAINER_IDX); }
+    get tid() { return this._u16(TRAINER_OFF + 0x14); } set tid(v) { this._tr16(0x14, v); }
+    get sid() { return this._u16(TRAINER_OFF + 0x16); } set sid(v) { this._tr16(0x16, v); }
+    get trainerGender() { return this._read(TRAINER_OFF + 0x21, 1)[0] & 1; }
+    set trainerGender(v) { this._write(TRAINER_OFF + 0x21, [v & 1], TRAINER_IDX); }
+    /** [hours, minutes, seconds] */
+    get playTime() { const t = this._read(TRAINER_OFF + 0x24, 4); return [u16(t, 0), t[2], t[3]]; }
+    set playTime([h, m, sec]) { const b = new Uint8Array([0, 0, m, sec]); w16(b, 0, h); this._write(TRAINER_OFF + 0x24, b, TRAINER_IDX); }
+    /** If pk was caught by the trainer old = [name, tid, sid], make it belong to the current one.
+        Keeps it shiny or not shiny. Returns true if pk changed. */
+    changeOwner(pk, [name, tid, sid]) {
+      if (pk.isEmpty || pk.otName !== name || pk.tid !== tid || pk.sid !== sid) return false;
+      const shiny = pk.isShiny;
+      pk.otName = this.trainerName; pk.tid = this.tid; pk.sid = this.sid; pk.otGender = this.trainerGender;
+      if (shiny && !pk.isShiny) pk.makeShiny();
+      else if (pk.isShiny && !shiny) pk.pid = (pk.pid ^ 0x10000000) >>> 0;
+      return true;
+    }
     get badgeFlags() { return this.raw[this.base + BADGE_OFF]; }
+    set badgeFlags(v) { this._write(BADGE_OFF, [v & 0xff], MONEY_IDX); }
     get badges() { let n = 0, f = this.badgeFlags; while (f) { n += f & 1; f >>= 1; } return n; }
     get money() { return this._u32(MONEY_OFF); }
     set money(v) { const b = new Uint8Array(4); w32(b, 0, BB2.clamp(Math.trunc(v), 0, MONEY_MAX)); this._write(MONEY_OFF, b, MONEY_IDX); }
@@ -185,5 +271,5 @@
     }
   }
 
-  Object.assign(BB2, { BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX });
+  Object.assign(BB2, { DEX, NAME_MAX, BB2Save, SaveError, POCKETS, BOX_COUNT, BOX_SLOTS, MONEY_MAX, BP_MAX });
 })();

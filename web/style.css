@@ -222,6 +222,65 @@ table.stats .st { width: 50px; text-align: right; color: var(--fg); font-variant
 .grid3 { display: grid; grid-template-columns: auto auto auto; gap: 12px; align-items: center; justify-content: start; margin-bottom: 16px; }
 .grid3 label { color: var(--body); }
 
+/* Pokédex */
+.dex-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+.dex-main, .dex-side { background: var(--section); border: 1px solid var(--line-2); border-radius: var(--radius); padding: 14px; }
+.dex-side { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 76px; }
+.dex-head { display: flex; align-items: center; gap: 6px 18px; flex-wrap: wrap; margin-bottom: 10px; }
+.dex-head h2 { margin: 0; font-size: 1.25rem; }
+.dex-count { display: inline-flex; align-items: center; gap: 6px; color: var(--body); }
+.dex-count b { color: var(--fg); font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.dex-tools { margin-bottom: 10px; }
+.dex-tools input { flex: 1; min-width: 160px; }
+.dexgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); grid-auto-rows: min-content; gap: 6px; height: max(340px, calc(100vh - 400px)); overflow-y: auto; padding: 8px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; user-select: none; }
+.dexgrid:focus { outline: none; }
+.dexgrid:focus-visible { outline: 2px solid var(--ice); outline-offset: -1px; }
+.dexcard { position: relative; display: flex; flex-direction: column; align-items: center; padding: 5px 4px 6px; border: 1px solid #1c2938; border-radius: 8px; background: var(--section); cursor: pointer; min-width: 0; }
+.dexcard:hover { border-color: var(--edge); }
+.dexcard.caught { background: #173049; border-color: #2f5273; }
+.dexcard.sel, .dexgrid:focus .dexcard.sel { border-color: var(--ice); box-shadow: 0 0 0 1px var(--ice) inset; }
+.dexcard .no { align-self: flex-start; padding-left: 3px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dexcard img { width: 48px; height: 48px; image-rendering: pixelated; }
+.dexcard .nm { max-width: 100%; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dexcard.unseen img, .dexentry.unseen img { filter: brightness(0) invert(27%); }
+.dexcard.unseen .nm { color: var(--muted); }
+.dexcard.seen img { opacity: .65; }
+.ballbtn { position: absolute; top: 0; right: 0; padding: 5px; border: 0; background: none; line-height: 0; }
+.ballbtn:hover { background: none; transform: scale(1.2); }
+.ball { display: inline-block; width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid #0a0f17; flex: none;
+  background: radial-gradient(circle, #fff 0 1.7px, #0a0f17 1.9px 3px, transparent 3.2px), linear-gradient(#e2453c 0 43%, #0a0f17 43% 57%, #f4f4f4 57%); }
+.dexcard.seen .ball { background: linear-gradient(#5d7186 0 43%, #0a0f17 43% 57%, #8798aa 57%); }
+.dexcard.unseen .ball { background: none; border-color: #3b4b5d; }
+.eye { display: inline-block; width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid #0a0f17; background: linear-gradient(#5d7186 0 43%, #0a0f17 43% 57%, #8798aa 57%); flex: none; }
+.dexentry { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.dexno { color: var(--ice-2); font-variant-numeric: tabular-nums; letter-spacing: .06em; }
+.dexname { font-size: 1.3rem; font-weight: 700; }
+.dextypes { display: flex; gap: 5px; min-height: 22px; }
+.ty { font-size: 11px; font-weight: 700; color: #fff; padding: 2px 9px; border-radius: 4px; text-shadow: 0 1px 1px rgba(0,0,0,.45); }
+.ty-normal { background: #8a8c8a; } .ty-fighting { background: #d96c00; } .ty-flying { background: #5f97cf; } .ty-poison { background: #9141cb; }
+.ty-ground { background: #915121; } .ty-rock { background: #8f8a62; } .ty-bug { background: #7d8b16; } .ty-ghost { background: #704170; }
+.ty-steel { background: #4c8aa0; } .ty-fire { background: #d92525; } .ty-water { background: #2673d6; } .ty-grass { background: #378f24; }
+.ty-electric { background: #b89800; } .ty-psychic { background: #d93a6d; } .ty-ice { background: #2a9fbe; } .ty-dragon { background: #5060e1; }
+.ty-dark { background: #50413f; } .ty-fairy { background: #cf57cf; }
+.seg { display: flex; width: 100%; }
+.seg button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border-radius: 0; padding: 7px 4px; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button.on { background: var(--sel); border-color: var(--ice); color: var(--ice); font-weight: 600; position: relative; z-index: 1; }
+.dexbulk { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; }
+.dexbulk label { color: var(--body); }
+.dex-side p { margin: 0; }
+
+/* trainer */
+.trainer-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-width: 900px; align-items: start; }
+.trainer-layout > button { grid-column: 1 / -1; }
+.trainer-layout h3:first-child { margin-top: 0; }
+.tform { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px; align-items: center; margin-bottom: 14px; }
+.tform label { color: var(--body); }
+.tform .row input { width: 64px; }
+.badges { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+
 /* status bar */
 .statusbar { position: sticky; bottom: 0; display: flex; gap: 14px; align-items: center; padding: 7px 18px; background: var(--header); border-top: 1px solid var(--line); color: var(--body); font-size: 13px; }
 .statusbar a { color: var(--muted); }
@@ -250,7 +309,11 @@ img:not([src]) { visibility: hidden; }
   main { padding: 10px; }
   .topbar { position: static; }
   .steps, .features, .pk-layout, .bag-layout { grid-template-columns: 1fr; }
-  .slots, .bag-side { position: static; }
+  .slots, .bag-side, .dex-side { position: static; }
+  .dex-layout, .trainer-layout { grid-template-columns: minmax(0, 1fr); }
+  .dex-side { order: -1; }
+  .dexentry .spritebox { display: none; }
+  .dexgrid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); height: 60vh; }
   .grid4 { grid-template-columns: auto minmax(0, 1fr); }
   .span3 { grid-column: span 1; }
   .moves { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
