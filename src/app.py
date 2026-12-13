@@ -2160,7 +2160,9 @@ class App(tk.Tk):
         elif m in legal:
             self.pp_max_lbls[i].config(text="/ %d   ✓ %s" % (mx, legal[m]), foreground="#2e7d32")
         else:
-            self.pp_max_lbls[i].config(text="/ %d   ⚠ not normally learnable" % mx, foreground="#b35c00")
+            tm = self.gd.unchecked_tm(m)
+            self.pp_max_lbls[i].config(text="/ %d   %s" % (mx, "? only if it can use %s" % tm if tm else "⚠ not normally learnable"),
+                                       foreground="#8a6d00" if tm else "#b35c00")
         self.w_pp[i].config(to=max(mx, 0))
 
     def on_move_changed(self, i):

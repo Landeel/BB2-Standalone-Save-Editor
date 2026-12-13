@@ -576,7 +576,11 @@
     if (!m) el.textContent = "";
     else if (!legal) el.textContent = "/ " + mx;
     else if (legal.has(m)) { el.textContent = `/ ${mx}  ✓ ${legal.get(m)}`; el.classList.add("legal-ok"); }
-    else { el.textContent = `/ ${mx}  ⚠ not normally learnable`; el.classList.add("legal-warn"); }
+    else {
+      const tm = S.gd.uncheckedTm(m);
+      el.textContent = tm ? `/ ${mx}  ? only if it can use ${tm}` : `/ ${mx}  ⚠ not normally learnable`;
+      el.classList.add(tm ? "legal-maybe" : "legal-warn");
+    }
     S.ppInputs[i].max = Math.max(mx, 0);
   }
   function onMoveChanged(i) {

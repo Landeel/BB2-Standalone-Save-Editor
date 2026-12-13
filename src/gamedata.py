@@ -18,12 +18,13 @@ EVO_NARC = "a/0/1/9"        # per species: 7 x (u16 method, u16 param, u16 targe
 EGG_NARC = "a/1/2/4"        # per species: u16 count, u16 moves
 TUTOR_OVERLAY = 36          # move tutor table: 12-byte entries, Humilau/Driftveil/Nacrene/Lentimas
 # Personal data 0x28: 101 TM/HM bits. In this hack bits 0-94 are TM01-TM95 and 95-100 HM01-HM06.
-# TM96-TM119 and HM07 have no bits; the ones that teach tutor moves follow the tutor bits.
+# TM96 on and HM07 have no bits (v1.1.0 keeps their moves in a code table, read below); the ones
+# that teach tutor moves follow the tutor bits.
 SPECIAL_TUTORS = ["Grass Pledge", "Fire Pledge", "Water Pledge", "Frenzy Plant", "Blast Burn",
                   "Hydro Cannon", "Draco Meteor"]  # personal 0x38 bits
 ITEM_POCKET_MAP = {0: 0, 1: 3, 2: 2, 3: 4, 4: 1}  # ROM pocket id -> save5.POCKETS index
 # The hack's new items (639+) use new icon files in item order starting at 1029. That
-# holds through item 823 (checked by eye); later items are skipped rather than guessed.
+# holds through item 823; the named items after it (G-stones, costumes, TM120+...) follow in order.
 NEW_ITEM_FIRST, NEW_ITEM_LAST, NEW_ICON_FIRST = 639, 823, 1029
 VANILLA_FORM_FIRST_BLOCK = 685  # Unown B... (vanilla forms; personal 0x1E is the index)
 FORM_SPRITE_FIRST_BLOCK = 1127  # first form block (after the last species, 1126)
@@ -185,6 +186,19 @@ class GameData:
                 close = difflib.get_close_matches(d, descs, n=1, cutoff=0.8)
                 if close:
                     tm[it] = by_desc[close[0]]
+        # v1.1.0+: the game's own table for TM96 on: (u16 index, u16 item, u16 move, u16 TM/HM number)
+        first = next((i for i, n in enumerate(self.items) if n == "TM96"), None)
+        if first is not None:
+            for o in range(0, len(arm9) - 8, 2):
+                if struct.unpack_from("<H", arm9, o)[0] == first and struct.unpack_from("<H", arm9, o + 4)[0] == 96:
+                    while o + 8 <= len(arm9):
+                        it, mvid, num, _ = struct.unpack_from("<4H", arm9, o)
+                        if not (0 < it < len(self.items) and 0 < mvid < len(self.moves)
+                                and re.match(r"^(TM|HM)0*%d$" % num, self.items[it] or "")):
+                            break
+                        tm[it] = mvid
+                        o += 8
+                    break
         self.tm_moves = tm
         # Mega Stone / Orb / G-Max stone -> species table, (u16 item, u16 species) pairs
         self.stones = set()  # (item, species) pairs; a stone can serve several species
@@ -275,6 +289,15 @@ class GameData:
                 out.append((mvidx[name], "Tutor"))
         return out
 
+    def unchecked_tm(self, move):
+        """'TM128' etc. when `move` is taught by a TM whose compatibility the editor can't read
+        (TM96 on and HM07, which have no bits in the stat records), else None."""
+        for it, m in self.tm_moves.items():
+            name = self.items[it]
+            if m == move and (name.startswith("HM") and int(name[2:]) > 6 or name.startswith("TM") and int(name[2:]) > 95):
+                return name
+        return None
+
     def prevos(self, species):
         """Pre-evolutions, nearest first (e.g. Raichu -> [Pikachu, Pichu])."""
         if not hasattr(self, "_prevo"):
@@ -309,9 +332,9 @@ class GameData:
             for mv, note in self._own_sources(pre, 0):
                 if note.startswith("Lv"):
                     add(mv, "%s (as %s)" % (note, self.species_name(pre)))
-        root = chain[-1] if chain else species
-        for mv in (self.egg[root] if root < len(self.egg) else []):
-            add(mv, "Egg")
+        for s in [species] + chain:  # since v1.1.0 evolved Pokemon have egg moves of their own
+            for mv in (self.egg[s] if s < len(self.egg) else []):
+                add(mv, "Egg")
         out = {mv: " · ".join(v[:2]) for mv, v in notes.items()}
         self._gfx_cache[key] = out
         return out
@@ -339,6 +362,15 @@ class GameData:
         if NEW_ITEM_FIRST <= item <= NEW_ITEM_LAST:
             g = NEW_ICON_FIRST + 2 * (item - NEW_ITEM_FIRST)
             return g, g + 1
+        if item > NEW_ITEM_LAST:  # later items: their icons follow, in item order, for items that have names
+            later = getattr(self, "_later_items", None)
+            if later is None:
+                later = self._later_items = {it: k for k, it in enumerate(
+                    i for i in range(NEW_ITEM_LAST + 1, len(self.items)) if self.items[i] not in ("", "???"))}
+            if item in later:
+                g = NEW_ICON_FIRST + 2 * (NEW_ITEM_LAST + 1 - NEW_ITEM_FIRST + later[item])
+                if self.item_icon_files and g + 1 < len(self.item_icon_files):
+                    return g, g + 1
         mv = self.tm_moves.get(item)
         if mv is not None:  # hack-added TM/HM: borrow a vanilla TM disc of the same type
             t = self.move_type[mv] if mv < len(self.move_type) else 0

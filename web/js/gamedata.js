@@ -20,7 +20,7 @@
   // and its alternate forms start at 1222.
   const VANILLA_FORMS_FIRST = 685, HACK_SPECIES_FIRST = 710, HACK_FORMS_FIRST = 1222;
   const BALL_ITEM_IDS = [0, ...Array.from({ length: 16 }, (_, i) => i + 1), ...Array.from({ length: 8 }, (_, i) => 492 + i), 576];
-  const BUNDLE_VERSION = 2;  // 2: learnsets, egg moves, evolutions, tutor table
+  const BUNDLE_VERSION = 3;  // 2: learnsets, egg moves, evolutions, tutor table; 3: reload for game v1.1.0
 
   /** Read the needed files out of the ROM. progress(fraction, text) is optional. */
   async function extractRom(blob, progress = () => {}) {
@@ -143,6 +143,19 @@
           if (close.length) this.tmMoves.set(it, byDesc.get(close[0]));
         }
       });
+      // v1.1.0+: the game's own table for TM96 on, (u16 item, u16 move, u16 TM number, u16 index)
+      const first = this.items.indexOf("TM96");
+      if (first >= 0) {
+        for (let o = 0; o + 8 <= arm9.length; o += 2) {
+          if (u16(arm9, o) !== first || u16(arm9, o + 4) !== 96) continue;
+          for (; o + 8 <= arm9.length; o += 8) {
+            const it = u16(arm9, o), m = u16(arm9, o + 2), num = u16(arm9, o + 4);
+            if (!(it > 0 && it < this.items.length && m > 0 && m < this.moves.length && new RegExp("^(TM|HM)0*" + num + "$").test(this.items[it] || ""))) break;
+            this.tmMoves.set(it, m);
+          }
+          break;
+        }
+      }
       // Mega Stone / Orb / G-Max stone -> species: (u16 item, u16 species) pairs
       let so = BB2.indexOf(arm9, BB2.packU16(534, 383, 535, 382));
       if (so >= 0) {
@@ -224,6 +237,14 @@
       while (this._prevo.has(s) && out.length < 4) { s = this._prevo.get(s); out.push(s); }
       return out;
     }
+    /** "TM128" etc. when `move` is taught by a TM whose compatibility can't be read (TM96 on, HM07), else null. */
+    uncheckedTm(move) {
+      for (const [it, m] of this.tmMoves) {
+        const r = /^(TM|HM)(\d+)$/.exec(this.items[it] || "");
+        if (m === move && r && +r[2] > (r[1] === "HM" ? 6 : 95)) return this.items[it];
+      }
+      return null;
+    }
     /** Map move -> note for moves this Pokémon can normally have. */
     learnable(species, form = 0) {
       const key = `learn${species},${form}`;
@@ -237,8 +258,7 @@
       for (const [mv, note] of this._ownSources(species, form)) add(mv, note);
       const chain = this.prevos(species);
       for (const pre of chain) for (const [mv, note] of this._ownSources(pre, 0)) if (note.startsWith("Lv")) add(mv, `${note} (as ${this.speciesName(pre)})`);
-      const root = chain.length ? chain[chain.length - 1] : species;
-      for (const mv of this.eggs[root] || []) add(mv, "Egg");
+      for (const s of [species, ...chain]) for (const mv of this.eggs[s] || []) add(mv, "Egg");  // v1.1.0: evolved Pokémon have their own egg moves
       const out = new Map([...notes].map(([mv, v]) => [mv, v.slice(0, 2).join(" · ")]));
       this.cache.set(key, out);
       return out;
@@ -435,6 +455,16 @@
     _itemIconFiles(item) {
       if (item < NEW_ITEM_FIRST && item < this.itemIconTable.length) return this.itemIconTable[item];
       if (item >= NEW_ITEM_FIRST && item <= NEW_ITEM_LAST) { const g = NEW_ICON_FIRST + 2 * (item - NEW_ITEM_FIRST); return [g, g + 1]; }
+      if (item > NEW_ITEM_LAST) {  // later items: their icons follow, in item order, for items that have names
+        if (!this._laterItems) {
+          this._laterItems = new Map(); let k = 0;
+          for (let i = NEW_ITEM_LAST + 1; i < this.items.length; i++) if (this.items[i] && this.items[i] !== "???") this._laterItems.set(i, k++);
+        }
+        if (this._laterItems.has(item)) {
+          const g = NEW_ICON_FIRST + 2 * (NEW_ITEM_LAST + 1 - NEW_ITEM_FIRST + this._laterItems.get(item));
+          if (this.itemIconFiles && g + 1 < this.itemIconFiles.length) return [g, g + 1];
+        }
+      }
       const mv = this.tmMoves.get(item);
       if (mv !== undefined) {  // hack-added TM: borrow a vanilla TM disc of the same type (else Normal)
         const t = mv < this.moveType.length ? this.moveType[mv] : 0;

@@ -196,6 +196,7 @@ table.stats .st { width: 50px; text-align: right; color: var(--fg); font-variant
 .combo li.divider { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; cursor: default; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 6px; }
 .legal-ok { color: var(--ok); }
 .legal-warn { color: var(--warn); }
+.legal-maybe { color: var(--muted); }
 .combo.bad input { border-color: var(--bad); }
 
 /* bag */
